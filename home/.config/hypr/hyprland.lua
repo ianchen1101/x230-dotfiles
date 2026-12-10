@@ -536,4 +536,35 @@ hl.on("window.open", function(w)
 	end, { timeout = 200, type = "oneshot" })
 end)
 
+-- Caps Lock state for the top bar (user request 2026-12-11): the input-method pill shows a Caps symbol
+-- next to "EN", and the bar's island pops "Caps lock On/Off" like the volume. Writes 1 or 0 to
+-- $XDG_RUNTIME_DIR/claude-capslock (tmpfs) whenever Caps Lock changes; Dux Shell (dms-ui-patch 17,
+-- DMSService.capsLockState) and ~/.config/dms/plugins/ImeIndicator watch that file.
+-- xkb changes the state just after the key event (locks on press, unlocks on release), so it is read
+-- a moment later. Keyboards keep their own state; only real keyboards have a Caps key, so "any keyboard
+-- has Caps on" is what the LED shows (the "main" keyboard can be the ThinkPad extra buttons).
+local CAPS_FILE = (os.getenv("XDG_RUNTIME_DIR") or "/run/user/1000") .. "/claude-capslock"
+local caps_written = nil
+local function caps_sync()
+	local on = false
+	for _, d in ipairs(hl.get_devices() or {}) do
+		if d.caps_lock then on = true end
+	end
+	local v = on and "1" or "0"
+	if v == caps_written then return end
+	local f = io.open(CAPS_FILE, "w")
+	if not f then return end
+	f:write(v, "\n")
+	f:close()
+	caps_written = v
+end
+hl.on("input.keyboard.key", function(code)
+	if code == 66 then -- xkb keycode of Caps Lock (evdev 58 + 8)
+		hl.timer(caps_sync, { timeout = 15, type = "oneshot" })
+	end
+end)
+-- safety net for anything that changes Caps without a key event: one cheap check, writes only on change
+hl.timer(caps_sync, { timeout = 2000, type = "repeat" })
+caps_sync()
+
 -- USER_ADDITIONS_END

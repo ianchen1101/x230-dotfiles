@@ -42,6 +42,13 @@
    2026-12-10). The usage is the render engine's
    busy time, written once a second to /run/claude-gpu-usage/usage by claude-gpu-usage.service
    (/usr/local/bin/claude-gpu-usage); Dux Shell's own GPU usage reads 100 % all the time on Ivy Bridge.
+17. (optional) Caps Lock works without the input group (user's wish, 2026-12-11): DMSService.capsLockState
+   is read from $XDG_RUNTIME_DIR/claude-capslock (1/0), which hyprland.lua writes whenever Caps Lock
+   changes. So the bar island pops "Caps lock On/Off" like the volume, and the lock screen warns when
+   Caps Lock is on. (dms's own evdev feed would need the input group, which lets every app read keys.)
+18. (optional) The island's "Caps lock On/Off" icon pops in (grows from small, overshoots a little and
+   settles) each time Caps Lock flips (user's wish, 2026-12-11: the popup must have a nice animation).
+   Only the capslock face; power profile, idle inhibitor and charging faces are unchanged.
 
 Files under ~/.local/share/dms-ui-patch-files/ (such as Modules/DDash/Overview/ClaudeSpectrum.qml)
 are copied into the UI at the same path before patching.
@@ -548,6 +555,45 @@ PATCHES = [
     ('Modules/BuiltinDesktopPlugins/SystemMonitorWidget.qml', False,
      ['import QtQuick.Layouts\nimport qs.Common\n', '    property var diskWriteHistory: []\n', '        diskWriteHistory = [];\n    }\n', '    function sampleData() {\n', '        onTriggered: root.sampleData()\n    }\n', '                            case "disk":\n                                return true;\n', '                                case "disk":\n                                    return root.diskReadHistory;\n', '                                StyledText {\n                                    visible: tile.tileType === "mem"\n                                    text: DgopService.formatSystemMemory(DgopService.usedMemoryKB)\n', '                                Item {\n                                    Layout.fillWidth: true\n                                }\n\n                                StyledText {\n                                    visible: tile.tileType === "cpu" && root.showCpuTemp', '                                StyledText {\n                                    property real temp: parent.gpu?.temperature ?? 0\n                                    text: temp > 0 ? temp.toFixed(0) + "°C" : "--"\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeXLarge\n                                    font.weight: Theme.fontWeightMedium\n                                    color: root.textColor\n                                    Layout.alignment: tile.span > 1 ? Qt.AlignHCenter : Qt.AlignLeft\n                                }\n                                StyledText {\n                                    text: parent.gpu?.displayName ?? ""\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeSmall\n                                    color: root.dimColor\n                                    Layout.fillWidth: true\n                                    horizontalAlignment: tile.span > 1 ? Text.AlignHCenter : Text.AlignLeft\n                                    elide: Text.ElideRight\n                                }\n', '                                visible: tile.tileType === "cpu" || tile.tileType === "mem"\n', '                                    property real pct: tile.tileType === "cpu" ? DgopService.cpuUsage / 100 : DgopService.memoryUsage / 100\n'],
      ['import QtQuick.Layouts\nimport Quickshell.Io\nimport qs.Common\n', '    property var diskWriteHistory: []\n    // Claude: GPU usage (render engine busy %) from claude-gpu-usage.service, -1 = not available\n    property var gpuHistory: []\n    property real gpuUsage: -1\n', '        diskWriteHistory = [];\n        gpuHistory = [];\n    }\n', '    function sampleData() {\n        if (showGpuTemp && selectedGpuPciId) {\n            gpuUsageFile.reload();\n            if (gpuUsage >= 0)\n                gpuHistory = Format.addToHistory(gpuHistory, gpuUsage, historySize);\n        }\n', '        onTriggered: root.sampleData()\n    }\n\n    // Claude: written once a second by claude-gpu-usage.service (/usr/local/bin/claude-gpu-usage)\n    FileView {\n        id: gpuUsageFile\n        path: "/run/claude-gpu-usage/usage"\n        printErrors: false\n        onLoaded: {\n            const v = parseFloat(text());\n            root.gpuUsage = isNaN(v) ? -1 : v;\n        }\n        onLoadFailed: root.gpuUsage = -1\n    }\n', '                            case "disk":\n                                return true;\n                            case "gpu":\n                                return root.gpuHistory.length > 0;\n', '                                case "disk":\n                                    return root.diskReadHistory;\n                                case "gpu":\n                                    return root.gpuHistory;\n', '                                // Claude: GPU temperature top right, like the CPU\'s\n                                StyledText {\n                                    property real temp: tile.tileType === "gpu" ? (root.getGpuInfo()?.temperature ?? 0) : 0\n                                    visible: temp > 0\n                                    text: temp.toFixed(0) + "°"\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeSmall\n                                    color: temp > 80 ? Theme.error : (temp > 60 ? Theme.warning : root.dimColor)\n                                }\n\n                                StyledText {\n                                    visible: tile.tileType === "mem"\n                                    text: DgopService.formatSystemMemory(DgopService.usedMemoryKB)\n', '                                // Claude: GPU name next to the "GPU" label (its own line left no room for the bar)\n                                StyledText {\n                                    visible: tile.tileType === "gpu"\n                                    text: root.getGpuInfo()?.displayName ?? ""\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeSmall\n                                    color: root.dimColor\n                                    elide: Text.ElideRight\n                                    Layout.fillWidth: true\n                                }\n\n                                Item {\n                                    Layout.fillWidth: true\n                                }\n\n                                StyledText {\n                                    visible: tile.tileType === "cpu" && root.showCpuTemp', '                                // Claude: usage where the temperature was (temperature top right, name next to "GPU")\n                                StyledText {\n                                    text: root.gpuUsage >= 0 ? root.gpuUsage.toFixed(0) + "%" : "--"\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeXLarge\n                                    font.weight: Theme.fontWeightMedium\n                                    color: root.textColor\n                                    Layout.alignment: tile.span > 1 ? Qt.AlignHCenter : Qt.AlignLeft\n                                }\n', '                                visible: tile.tileType === "cpu" || tile.tileType === "mem" || (tile.tileType === "gpu" && root.gpuUsage >= 0)\n', '                                    property real pct: tile.tileType === "cpu" ? DgopService.cpuUsage / 100 : tile.tileType === "gpu" ? root.gpuUsage / 100 : DgopService.memoryUsage / 100\n']),
+    # 17. Caps Lock state from hyprland.lua ($XDG_RUNTIME_DIR/claude-capslock): island "Caps lock On/Off",
+    #     lock-screen Caps warning
+    ("Services/DMSService.qml", False,
+     "    property bool capsLockState: false\n",
+     "    property bool capsLockState: false\n"
+     "    // Claude: Caps Lock state, written by hyprland.lua whenever it changes (the evdev feed needs the input group)\n"
+     "    property FileView claudeCapsFile: FileView {\n"
+     "        path: (Quickshell.env(\"XDG_RUNTIME_DIR\") || \"/run/user/1000\") + \"/claude-capslock\"\n"
+     "        watchChanges: true\n"
+     "        printErrors: false\n"
+     "        onFileChanged: reload()\n"
+     "        onLoaded: {\n"
+     "            const v = text().trim();\n"
+     "            if (v === \"1\" || v === \"0\")\n"
+     "                root.capsLockState = v === \"1\";\n"
+     "        }\n"
+     "    }\n"),
+    # 18. island "Caps lock" face: the icon pops in each time Caps Lock flips
+    ("Modules/DIsland/Activities/DestinationCompact.qml", False,
+     "        DIcon {\n"
+     "            anchors.verticalCenter: parent.verticalCenter\n"
+     "            visible: root.iconName !== \"\"\n",
+     "        DIcon {\n"
+     "            id: claudeRowIcon\n"
+     "            anchors.verticalCenter: parent.verticalCenter\n"
+     "            visible: root.iconName !== \"\"\n"
+     "            // Claude: the Caps lock icon grows in, overshoots a little and settles each time it flips\n"
+     "            onNameChanged: if (root.activityId === \"capslock\") claudeIconPop.restart()\n"
+     "            Component.onCompleted: if (root.activityId === \"capslock\") claudeIconPop.restart()\n"
+     "            NumberAnimation {\n"
+     "                id: claudeIconPop\n"
+     "                target: claudeRowIcon\n"
+     "                property: \"scale\"\n"
+     "                from: 0.3\n"
+     "                to: 1\n"
+     "                duration: Theme.longDuration > 0 ? 480 : 0\n"
+     "                easing.type: Easing.OutBack\n"
+     "                easing.overshoot: 3\n"
+     "            }\n"),
 ]
 
 def add_files(root):
