@@ -15,6 +15,7 @@ fcitx5-gtk
 fcitx5-qt
 flatpak
 git
+github-cli
 grim
 grub
 gvfs

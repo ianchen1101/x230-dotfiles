@@ -426,4 +426,114 @@ function claude_power_look(profile)
 end
 hl.exec_cmd(os.getenv("HOME") .. "/.local/bin/claude-power-saver")
 
+-- Dialogs stay on screen (user request 2026-12-11: Qt Creator's "Open Project" dialog opened as big as the
+-- screen, its title bar went under the top bar and it could not be dragged back). When a floating window
+-- opens and does not fit, it is shrunk and moved so that it, title bar included, stays inside the window
+-- it belongs to (the app you are using: a tiled window of the same program, or for the file picker portal
+-- the tiled window you used last), and never under the top bar or the Dock. A parent smaller than
+-- FIT_MIN_W x FIT_MIN_H is too cramped, so then the free screen area is the limit. Dialogs that already fit
+-- are left alone. X11 (XWayland) windows only get the free-screen limit, and only when they are bigger than
+-- it, so Steam's own menus and pop-ups keep the places Steam gives them. Runs when the window opens and
+-- once more 0.2 s later (some apps set their size just after opening); windows moved later are not touched.
+local FIT_MIN_W, FIT_MIN_H = 560, 400
+
+local function fit_frame(w, bar, bs) -- the window's box on screen, border and title bar included
+	local at, size = w.at or {}, w.size or {}
+	return { x = (at.x or 0) - bs, y = (at.y or 0) - bs - bar, w = (size.x or 0) + 2 * bs, h = (size.y or 0) + 2 * bs + bar }
+end
+
+local function fit_free_area(m) -- the monitor minus the top bar, the Dock and the outer gaps
+	local r = type(m.reserved) == "table" and m.reserved or {}
+	local g = hl.get_config("general:gaps_out") or {}
+	local scale = (m.scale and m.scale > 0) and m.scale or 1
+	local left, top = (r.left or 0) + (g.left or 0), (r.top or 0) + (g.top or 0)
+	local right, bottom = (r.right or 0) + (g.right or 0), (r.bottom or 0) + (g.bottom or 0)
+	return {
+		x = m.x + left,
+		y = m.y + top,
+		w = math.floor(m.width / scale) - left - right,
+		h = math.floor(m.height / scale) - top - bottom,
+	}
+end
+
+local function fit_intersect(a, b)
+	local x1, y1 = math.max(a.x, b.x), math.max(a.y, b.y)
+	local x2, y2 = math.min(a.x + a.w, b.x + b.w), math.min(a.y + a.h, b.y + b.h)
+	if x2 <= x1 or y2 <= y1 then
+		return nil
+	end
+	return { x = x1, y = y1, w = x2 - x1, h = y2 - y1 }
+end
+
+local function fit_parent(w)
+	local me, ws = addr_of(w), w.workspace and w.workspace.id
+	local same_app, last_used
+	for _, o in ipairs(hl.get_windows()) do
+		if addr_of(o) ~= me and not o.floating and o.mapped and o.workspace and o.workspace.id == ws then
+			if o.pid == w.pid and (not same_app or o.focus_history_id < same_app.focus_history_id) then
+				same_app = o
+			end
+			if not last_used or o.focus_history_id < last_used.focus_history_id then
+				last_used = o
+			end
+		end
+	end
+	if same_app then
+		return same_app
+	end
+	if (w.class or ""):match("^xdg%-desktop%-portal") then
+		return last_used
+	end
+	return nil
+end
+
+local function fit_floating(w)
+	if not w or not w.floating or not w.mapped or (w.fullscreen or 0) ~= 0 or is_special(w.workspace) or not w.monitor then
+		return
+	end
+	local ok, bar = pcall(hl.get_config, "plugin:hyprbars:bar_height")
+	bar = (ok and type(bar) == "number") and bar or 0
+	local bs = hl.get_config("general:border_size") or 0
+	local box = fit_free_area(w.monitor)
+	local f = fit_frame(w, bar, bs)
+	if w.xwayland then
+		if f.w <= box.w and f.h <= box.h then
+			return
+		end
+	else
+		local p = fit_parent(w)
+		local pb = p and fit_intersect(fit_frame(p, bar, bs), box)
+		if pb and pb.w >= FIT_MIN_W and pb.h >= FIT_MIN_H then
+			box = pb
+		end
+	end
+	if f.x >= box.x and f.y >= box.y and f.x + f.w <= box.x + box.w and f.y + f.h <= box.y + box.h then
+		return -- already fits
+	end
+	local nw, nh = math.min(f.w, box.w), math.min(f.h, box.h)
+	local nx, ny
+	if nw < f.w or nh < f.h then -- too big: shrink and centre
+		nx, ny = box.x + math.floor((box.w - nw) / 2), box.y + math.floor((box.h - nh) / 2)
+	else -- sticks out: push it inside
+		nx = math.max(box.x, math.min(f.x, box.x + box.w - nw))
+		ny = math.max(box.y, math.min(f.y, box.y + box.h - nh))
+	end
+	local sel = "address:" .. addr_of(w)
+	if nw < f.w or nh < f.h then
+		hl.dispatch(hl.dsp.window.resize({ x = nw - 2 * bs, y = nh - 2 * bs - bar, window = sel }))
+	end
+	hl.dispatch(hl.dsp.window.move({ x = nx + bs, y = ny + bs + bar, window = sel }))
+end
+
+hl.on("window.open", function(w)
+	if not w or not w.floating then
+		return
+	end
+	local a = addr_of(w)
+	fit_floating(w)
+	hl.timer(function()
+		fit_floating(find_window(a))
+	end, { timeout = 200, type = "oneshot" })
+end)
+
 -- USER_ADDITIONS_END
