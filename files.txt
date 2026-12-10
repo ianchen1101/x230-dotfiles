@@ -1,0 +1,76 @@
+# What this repo backs up. One path per line:
+#   ~/path   a file or folder in the home folder   -> home/path    (restored by restore.sh)
+#   /path    a system file or folder               -> system/path  (restored by restore.sh, as root)
+#   ?/path   a system file kept for reference only -> reference/path (never restored: install-specific)
+#   !pattern left out of every copy (tar --exclude pattern)
+# Never list secrets here: passwords, WiFi connections, ~/.ssh private keys, browser profiles, keyrings.
+
+# --- desktop: Hyprland + Dux Shell (dms) ---
+~/.bash_profile
+~/.bashrc
+~/.config/hypr
+~/.config/dms
+~/.config/systemd/user
+~/.local/bin
+~/.local/share/dms-ui-patch-files
+~/src/README-claude.txt
+
+# --- look: themes, icons, fonts, wallpapers ---
+~/.config/gtk-3.0
+~/.config/gtk-4.0
+~/.config/fontconfig
+~/.config/kitty
+~/.config/cava
+~/.local/share/color-schemes
+~/.local/share/icons/hicolor
+~/.themes/Fluent-Dark-compact
+~/Pictures/wallpapers
+
+# --- input method (fcitx5 + chewing; the typing-history dictionary is left out) ---
+~/.config/fcitx5
+~/.local/share/fcitx5
+
+# --- files, default apps, app launchers ---
+~/.config/Thunar
+~/.config/xfce4
+~/.config/mimeapps.list
+~/.config/user-dirs.dirs
+~/.local/share/applications
+
+# --- Flatpak apps: permissions and fixes (Chrome / Parsec video decoding on the HD 4000, fonts) ---
+~/.local/share/flatpak/overrides
+~/.var/app/com.google.Chrome/config/chrome-flags.conf
+~/.var/app/com.google.Chrome/host-libva
+~/.var/app/com.parsecgaming.parsec/config.json
+~/.var/app/com.parsecgaming.parsec/i965/README.txt
+~/.var/app/org.onlyoffice.desktopeditors/config/onlyoffice/DesktopEditors.conf
+~/.var/app/com.valvesoftware.Steam/config/fontconfig
+
+# --- remote control from the home PC (public key only) ---
+~/.ssh/authorized_keys
+
+# --- system files added for this setup ---
+/etc/systemd/system/claude-gpu-usage.service
+/usr/local/bin/claude-gpu-usage
+/etc/systemd/system/getty@tty1.service.d/autologin.conf
+/etc/sudoers.d/00_ianchen1101
+/etc/sudoers.d/10-ianchen1101-nopasswd
+/etc/ssh/sshd_config.d/10-key-only.conf
+/etc/sysctl.d/99-claude-zram.conf
+/etc/systemd/zram-generator.conf
+/etc/systemd/coredump.conf.d/50-claude-no-storage.conf
+/etc/systemd/journald.conf.d/50-claude-size.conf
+/etc/X11/xorg.conf.d/00-keyboard.conf
+/etc/locale.conf
+/etc/vconsole.conf
+
+# --- install-time system settings: reference only, never restored (may not fit other hardware) ---
+?/etc/default/grub
+?/etc/mkinitcpio.conf
+?/etc/pacman.conf
+?/etc/locale.gen
+?/etc/hostname
+
+# --- left out everywhere ---
+!.local/bin/claude
+!*.cache

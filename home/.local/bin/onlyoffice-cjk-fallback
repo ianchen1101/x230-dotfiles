@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+# Claude: ONLYOFFICE keeps a table (in its font cache, AllFonts.js) of which font
+# to use for Chinese text written in a font that has no Chinese letters, such as
+# Arial or Calibri (new documents use Arial). Once 標楷體 (DFKai-SB) is
+# installed it puts 標楷體 in that table, so ordinary text shows in 標楷體.
+# Before that it used Noto Sans CJK HK Thin, which is too thin.
+# This rewrites those entries to 思源黑體 (Noto Sans CJK TC). Text you set to
+# 標楷體 yourself still uses 標楷體. Safe to run any number of times.
+# ONLYOFFICE rebuilds the cache when the installed fonts change; the launcher
+# ~/.local/bin/onlyoffice-launch runs this again before and after start.
+import json
+import os
+import re
+import sys
+
+CACHE = os.path.expanduser(
+    "~/.var/app/org.onlyoffice.desktopeditors/data/onlyoffice/"
+    "desktopeditors/data/fonts/AllFonts.js")
+TARGET = "Noto Sans CJK TC"
+REPLACE = lambda name: name == "DFKai-SB" or (
+    name.startswith("Noto Sans CJK") and name != TARGET)
+
+
+def main():
+    try:
+        with open(CACHE, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return 0
+    m_infos = re.search(r'window\["__fonts_infos"\]\s*=\s*(\[.*?\]);', text, re.S)
+    m_ranges = re.search(r'window\["__fonts_ranges"\]\s*=\s*(\[.*?\]);', text, re.S)
+    if not m_infos or not m_ranges:
+        return 0
+    infos = json.loads(m_infos.group(1))
+    ranges = json.loads(m_ranges.group(1))
+    names = [i[0] for i in infos]
+    if TARGET not in names:
+        return 0
+    target = names.index(TARGET)
+    changed = 0
+    for k in range(0, len(ranges), 3):
+        start, idx = ranges[k], ranges[k + 2]
+        # Only the East Asian blocks (Hangul Jamo and up); leave control
+        # characters and private-use letters alone.
+        if start < 0x1100 or 0xE000 <= start <= 0xF8FF:
+            continue
+        if REPLACE(names[idx]):
+            ranges[k + 2] = target
+            changed += 1
+    if not changed:
+        return 0
+    new = json.dumps(ranges, separators=(",", ":"))
+    text = text[:m_ranges.start(1)] + new + text[m_ranges.end(1):]
+    tmp = CACHE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    st = os.stat(CACHE)
+    os.replace(tmp, CACHE)
+    # keep the original time stamp so ONLYOFFICE does not treat it as new
+    os.utime(CACHE, (st.st_atime, st.st_mtime))
+    print(f"onlyoffice-cjk-fallback: {changed} ranges -> {TARGET}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

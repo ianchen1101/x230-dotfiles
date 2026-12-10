@@ -1,0 +1,3 @@
+[Behavior]
+# One input method state for all windows, like Windows 11
+ShareInputState=All

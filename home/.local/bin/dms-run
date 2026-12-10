@@ -1,0 +1,12 @@
+#!/bin/bash
+# Started by dms.service through ~/.config/systemd/user/dms.service.d/claude-dock-minimize.conf.
+# Runs Dux Shell with the patched UI from dms-ui-patch when it matches the installed dms;
+# otherwise runs the stock UI (everything works, only Dock click-to-hide is off) and prepares
+# a patched copy for the next start.
+KEY=$(sha256sum /usr/bin/dms | cut -c1-16)
+DIR="$HOME/.local/share/dms-ui-patched/$KEY"
+if [ -f "$DIR/.patched" ] && [ -f "$DIR/shell.qml" ]; then
+	exec /usr/bin/dms run --session -c "$DIR"
+fi
+( sleep 30; "$HOME/.local/bin/dms-ui-patch" ) >/dev/null 2>&1 &
+exec /usr/bin/dms run --session

@@ -1,0 +1,5 @@
+com.google.Chrome	user
+com.parsecgaming.parsec	user
+com.qq.QQmusic	user
+com.valvesoftware.Steam	user
+org.onlyoffice.desktopeditors	user

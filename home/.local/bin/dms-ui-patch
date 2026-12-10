@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""Patched copy of Dux Shell's (dms) UI, made by Claude.
+
+1. (required) Dock click on the app that is already in front hides (minimizes) it, like the
+   Windows taskbar. Stock dms turns minimize off on Hyprland; hyprland.lua ("window.minimize")
+   moves such windows to the hidden "special:minimized" workspace.
+2. (optional) Dock click on a hidden app calls claude_restore() in hyprland.lua directly, so the
+   window slides straight back without flashing the hidden workspace or being resized.
+3. (optional) Settings shows in the Dock and launcher as one full-size gear on a dark circle
+   (new "badge:<material icon>" icon value) instead of the dms logo with a small gear badge.
+4. (optional) The Settings window drops its own title bar on Hyprland: hyprland.lua tiles it like
+   any other app, and the hyprbars title bar (line / square / x) does that job.
+5. (optional) A player that ~/.local/bin/mpris-control-bridge re-publishes (QQ Music, which says
+   CanControl=false) is hidden, so dms lists it once, as the bridged copy whose buttons work.
+6. (optional) The dash media card shows a live spectrum under the track name
+   (ClaudeSpectrum.qml, needs cava).
+7. (optional) The dash media card gets a fourth button, stop, which stops every player.
+8. (optional) `dms ipc call focusmode on|bar|off|status`: hides the top bar and the dock at runtime
+   (nothing saved; a restart always shows them). hyprland.lua binds F11 to it through
+   ~/.local/bin/claude-focus-mode.
+9. (optional) The desktop System Monitor widget's header reads "● Lenovo ThinkPad X230" (red
+   TrackPoint dot) with the CPU model under it; the uptime line is gone (user's wish).
+10. (optional) The bar's CPU pill also shows RAM, after a thin divider, so CPU + RAM are one island
+   (the separate memUsage widget was taken out of rightWidgets in ~/.config/dms/settings.json).
+11. (optional) Analog clocks (desktop Clock widget, dash) show the seconds as a thin needle from the
+   centre with a small cap, gliding clockwise each tick, instead of a dot on the rim (user's wish).
+12. (optional) Media covers from Flatpak Chrome (YouTube thumbnails, any site's artwork) show:
+   Chrome writes them into its private /tmp, seen by the host as $XDG_RUNTIME_DIR/.flatpak/<app>/tmp.
+13. (optional) Power menu and lock-screen power menu hint reads "Hold to confirm 1 sec" (no
+   brackets; user's wish). The hold time itself is the setting powerActionHoldDuration (now 1).
+14. (optional) Power Saver dims the laptop backlight to 0.7x of what the brightness slider says (user's
+   wish): slider, keys and OSD keep 0-100 %, only what reaches the backlight is multiplied. On a real
+   profile change ~/.local/bin/claude-power-saver scales the backlight (DIM_PERCENT there = 0.7 here).
+15. (optional) Settings gets a Bluetooth page right under Network (user's wish, 2026-12-09): toggle,
+   "visible to other devices", My devices (connect / disconnect / forget, battery, codec) and Available
+   devices (scans by itself for 60 s when opened, click to pair + connect, PIN prompts via the dms agent).
+   When the shell started before BlueZ it shows a "Restart shell" button (Quickshell only looks for
+   BlueZ at startup). Files: Modules/Settings/BluetoothTab.qml; also SettingsTabs, SettingsContent and
+   the settings search index.
+16. (optional) The desktop System Monitor widget's GPU tile shows the GPU usage like the CPU tile (big %,
+   bar, graph) with the temperature top right and the GPU name next to the "GPU" label (user's wish,
+   2026-12-10). The usage is the render engine's
+   busy time, written once a second to /run/claude-gpu-usage/usage by claude-gpu-usage.service
+   (/usr/local/bin/claude-gpu-usage); Dux Shell's own GPU usage reads 100 % all the time on Ivy Bridge.
+
+Files under ~/.local/share/dms-ui-patch-files/ (such as Modules/DDash/Overview/ClaudeSpectrum.qml)
+are copied into the UI at the same path before patching.
+
+The copy lives in ~/.local/share/dms-ui-patched/<first 16 hex of sha256 of /usr/bin/dms>/ and is
+started by ~/.local/bin/dms-run. After a dux-shell update dms-run falls back to the stock UI and runs
+this script in the background; it copies the freshly extracted UI and patches it again.
+Running it again on an existing copy only adds missing patches.
+A patch may hold several (old, new) pairs for one file; they go in all together or not at all.
+"""
+import hashlib, os, shutil, sys, glob, datetime
+
+HOME = os.path.expanduser("~")
+BASE = os.path.join(HOME, ".local/share/dms-ui-patched")
+KEY = hashlib.sha256(open("/usr/bin/dms", "rb").read()).hexdigest()[:16]
+DEST = os.path.join(BASE, KEY)
+FILES = os.path.join(HOME, ".local/share/dms-ui-patch-files")
+
+PATCHES = [
+    ("DCommon/Common/Compositor.qml", True,
+     "readonly property bool supportsMinimize: !tiling",
+     'readonly property bool supportsMinimize: !tiling || !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")'),
+    ("Services/CompositorService.qml", False,
+     """        if (canMinimize(toplevel) && toplevel.minimized)
+            toplevel.minimized = false;
+        toplevel.activate();""",
+     """        if (canMinimize(toplevel) && toplevel.minimized)
+            toplevel.minimized = false;
+        // Claude: a hidden window comes straight back through hyprland.lua (no special-workspace flash)
+        if (isHyprland && windowScratchpadName(toplevel) === "minimized") {
+            const hyprToplevel = _hyprlandToplevelFor(toplevel);
+            if (hyprToplevel && hyprToplevel.address) {
+                Hyprland.dispatch(`claude_restore("${hyprToplevel.address}")`);
+                return;
+            }
+        }
+        toplevel.activate();"""),
+    # 3a. renderer: "badge:<material icon>" = the icon filling a dark circle
+    ("DCommon/Widgets/AppIconRenderer.qml", False,
+     ["    readonly property bool hasSpecialPrefix: isMaterial || isUnicode || isSvg || isSvgCorner || isImage\n",
+      """    Loader {
+        anchors.centerIn: parent
+        sourceComponent: root.isMaterial ? materialFace : root.isUnicode ? unicodeFace : root.isSvg || root.isSvgCorner ? svgFace : null
+    }
+"""],
+     ["""    // Claude: "badge:<material icon>" draws that icon filling a dark circle (used for Settings)
+    readonly property bool isBadge: iconValue && iconValue.startsWith("badge:")
+    readonly property string badgeName: isBadge ? iconValue.substring(6) : ""
+    readonly property bool hasSpecialPrefix: isMaterial || isUnicode || isSvg || isSvgCorner || isImage || isBadge
+""",
+      """    Loader {
+        anchors.centerIn: parent
+        sourceComponent: root.isBadge ? badgeFace : root.isMaterial ? materialFace : root.isUnicode ? unicodeFace : root.isSvg || root.isSvgCorner ? svgFace : null
+    }
+
+    Component {
+        id: badgeFace
+
+        Rectangle {
+            width: Math.round(root.iconSize * 0.92)
+            height: width
+            radius: width / 2
+            color: Style.surfaceContainerLowest
+            border.width: 1
+            border.color: Style.outlineVariant
+
+            DIcon {
+                anchors.centerIn: parent
+                name: root.badgeName
+                filled: true
+                size: Math.round(parent.width * 0.86)
+                color: Style.surfaceText
+            }
+        }
+    }
+"""]),
+    # 3b. Settings uses it
+    ("Services/AppSearchService.qml", False,
+     """                id: "dms_settings",
+                name: I18n.tr("Settings", "settings window title"),
+                icon: "svg+corner:" + dmsLogoPath + "|settings",""",
+     """                id: "dms_settings",
+                name: I18n.tr("Settings", "settings window title"),
+                icon: "badge:settings","""),
+    # 4. no second title bar under the hyprbars one
+    ("Modals/Settings/SettingsModal.qml", False,
+     ["""                controls: windowControls
+                title: I18n.tr("Settings")
+""",
+      "                height: parent.height - titleBar.height - readOnlyBanner.height\n"],
+     ["""                controls: windowControls
+                title: I18n.tr("Settings")
+                visible: !CompositorService.isHyprland // Claude: hyprbars draws the title bar
+""",
+      "                height: parent.height - (titleBar.visible ? titleBar.height : 0) - readOnlyBanner.height\n"]),
+    # 5. one entry per bridged player
+    ("Services/MprisController.qml", False,
+     "        const players = Mpris.players.values.filter(p => p.dbusName !== _playerctldBusName);\n",
+     "        const players = Mpris.players.values.filter(p => p.dbusName !== _playerctldBusName && !Mpris.players.values.some(q => q.dbusName === \"org.mpris.MediaPlayer2.bridged_\" + p.dbusName.substring(23).replace(/[.-]/g, \"_\"))); // Claude: hide what mpris-control-bridge re-publishes\n"),
+    # 6. spectrum under the track name
+    ("Modules/DDash/Overview/MediaOverviewCard.qml", False,
+     "        Item {\n            id: seekBlock\n",
+     """        // Claude: live spectrum under the track name (ClaudeSpectrum.qml from dms-ui-patch-files)
+        ClaudeSpectrum {
+            anchors.left: parent.left
+            anchors.right: trackText.right
+            anchors.top: trackText.bottom
+            anchors.topMargin: Theme.spacingS
+            anchors.bottom: seekBlock.visible && MprisController.activePlayerStableLength > 0 ? seekBlock.top : transport.top
+            anchors.bottomMargin: Theme.spacingS
+            visible: !root.compact && !root.tiny && !transport.stacked && height >= 14
+            active: root.live && root.visible && root.playing
+            accent: root.accent
+        }
+
+        Item {
+            id: seekBlock
+"""),
+    # 7. a fourth transport button: stop every player (previous | play | next | stop)
+    ("Modules/DDash/Overview/MediaOverviewCard.qml", False,
+     ["            readonly property real spacing: root.compact || stacked ? Theme.spacingXS : Theme.spacingS\n",
+      """                    if (root.compact)
+                        return DashMetrics.overviewPlayWidth;
+                    return (parent.width - transport.spacing * 2) / 2;
+""",
+      "                width: transport.stacked ? (parent.width - transport.spacing) / 2 : (parent.width - playButton.width - transport.spacing * 2) / 2\n",
+      """                id: nextButton
+                anchors.right: parent.right
+""",
+      """                enabled: !!root.activePlayer?.canGoNext
+                visible: !root.tiny
+                onClicked: MprisController.next()
+            }
+"""],
+     ["""            readonly property real spacing: root.compact || stacked ? Theme.spacingXS : Theme.spacingS
+            // Claude: room for a fourth button, stop
+            readonly property bool withStop: !root.tiny && !stacked && !root.compact
+            readonly property real playWidth: (width - spacing * 3) * 0.4
+            readonly property real sideWidth: (width - spacing * 3 - playWidth) / 3
+""",
+      """                    if (root.compact)
+                        return DashMetrics.overviewPlayWidth;
+                    if (transport.withStop)
+                        return transport.playWidth;
+                    return (parent.width - transport.spacing * 2) / 2;
+""",
+      "                width: transport.withStop ? transport.sideWidth : transport.stacked ? (parent.width - transport.spacing) / 2 : (parent.width - playButton.width - transport.spacing * 2) / 2\n",
+      """                id: nextButton
+                anchors.right: transport.withStop ? stopButton.left : parent.right
+                anchors.rightMargin: transport.withStop ? transport.spacing : 0
+""",
+      """                enabled: !!root.activePlayer?.canGoNext
+                visible: !root.tiny
+                onClicked: MprisController.next()
+            }
+
+            // Claude: stop every player that is playing or paused
+            DIconButton {
+                id: stopButton
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                size: transport.medium ? "m" : "s"
+                width: previousButton.width
+                variant: previousButton.variant
+                round: previousButton.round
+                radius: Theme.buttonRadius(width, height, buttonSize, pressed, true)
+                containerColor: previousButton.containerColor
+                contentColor: previousButton.contentColor
+                iconFilled: previousButton.iconFilled
+                iconName: "stop"
+                Accessible.name: I18n.tr("Stop")
+                enabled: MprisController.availablePlayers.some(p => p.canControl && p.playbackState !== MprisPlaybackState.Stopped)
+                visible: transport.withStop
+                onClicked: {
+                    for (const p of MprisController.availablePlayers) {
+                        if (p.canControl && p.playbackState !== MprisPlaybackState.Stopped)
+                            p.stop();
+                    }
+                }
+            }
+"""]),
+    # 8. F11 focus mode: `dms ipc call focusmode on|bar|off|status` hides the bar and the dock at runtime
+    #    (nothing saved). The windows read the flags with `?? false`, so a missing flag never breaks them.
+    #    claudeFocusMode: the dock is hidden and neither bar reserves space; claudeFocusBarGone: the top
+    #    bar is closed. Leaving goes on -> bar -> off: the bar is rebuilt first, still reserving nothing,
+    #    and only once it is on screen does the space come back (hyprland.lua, claude-focus-mode).
+    ("Common/PopoutManager.qml", False,
+     "    property bool screenshotActive: false\n",
+     "    property bool screenshotActive: false\n    property bool claudeFocusMode: false // Claude: F11 focus mode (hyprland.lua) hides bar + dock\n    property bool claudeFocusBarGone: false // Claude: F11 focus mode closes the top bar\n"),
+    # the bar is unmapped (closed) and rebuilt; hyprland.lua slides its layer up/down. Keeping it mapped
+    # and using the bar's own auto-hide was tried: on reveal it flashed one frame of blur over the whole
+    # top before its content drew (user saw it "flash").
+    ("Modules/DBar/DBarWindow.qml", False,
+     "PanelWindow {\n    id: barWindow\n",
+     "PanelWindow {\n    id: barWindow\n    visible: !(PopoutManager.claudeFocusBarGone ?? false) // Claude: F11 focus mode\n"),
+    # a freshly rebuilt bar reserves its space before it has drawn anything (window would move into an
+    # empty strip), so it reserves nothing while focus mode is still on
+    ("Modules/DBar/DBarWindow.qml", False,
+     "    exclusiveZone: manualPlacement ? -1 : body.surfaceExclusiveZone\n",
+     "    exclusiveZone: (PopoutManager.claudeFocusMode ?? false) ? 0 : manualPlacement ? -1 : body.surfaceExclusiveZone // Claude: F11 focus mode\n"),
+    # the dock stays mapped: it slides away with its own animation and gives its space back at once,
+    # so on leaving it reserves the space together with the bar (unmapping it made that ~200 ms late)
+    ("Modules/Dock/Dock.qml", False,
+     "        exclusiveZone: manualPlacement ? -1 : body.surfaceExclusiveZone\n",
+     "        exclusiveZone: (PopoutManager.claudeFocusMode ?? false) ? 0 : manualPlacement ? -1 : body.surfaceExclusiveZone // Claude: F11 focus mode\n"),
+    ("Modules/Dock/DockBody.qml", False,
+     "        if (hiddenForFullscreen || !dock.config.enabled)\n",
+     "        if (hiddenForFullscreen || !dock.config.enabled || (PopoutManager.claudeFocusMode ?? false)) // Claude: F11 focus mode\n"),
+    ("DMSShellIPC.qml", False,
+     "    // ! TODO - remove for v1.6\n",
+     """    // Claude: F11 focus mode (hyprland.lua) hides the bar and the dock; runtime only, nothing saved
+    IpcHandler {
+        function on(): string {
+            PopoutManager.claudeFocusMode = true;
+            PopoutManager.claudeFocusBarGone = true;
+            return "FOCUS_MODE_ON";
+        }
+
+        // first step of leaving: rebuild the top bar while it still reserves no space
+        function bar(): string {
+            PopoutManager.claudeFocusBarGone = false;
+            return "FOCUS_MODE_BAR";
+        }
+
+        function off(): string {
+            PopoutManager.claudeFocusMode = false;
+            PopoutManager.claudeFocusBarGone = false;
+            return "FOCUS_MODE_OFF";
+        }
+
+        function status(): string {
+            return PopoutManager.claudeFocusMode ? "on" : "off";
+        }
+
+        target: "focusmode"
+    }
+
+    // ! TODO - remove for v1.6
+"""),
+    # 9. desktop System Monitor widget header: machine name as the title, CPU model under it, no uptime
+    ("Modules/BuiltinDesktopPlugins/SystemMonitorWidget.qml", False,
+     """                    StyledText {
+                        text: DgopService.cpuModel || DgopService.hostname || "System"
+                        isMonospace: true
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: root.textColor
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: root.width - Theme.spacingM * 2
+                    }
+
+                    StyledText {
+                        visible: DgopService.shortUptime && DgopService.shortUptime.length > 0
+                        text: DgopService.shortUptime
+                        isMonospace: true
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: root.dimColor
+                    }
+""",
+     """                    // Claude: "● Lenovo ThinkPad X230" title (red TrackPoint dot), CPU model under it, no uptime
+                    RowLayout {
+                        spacing: Theme.spacingXS
+                        Layout.maximumWidth: root.width - Theme.spacingM * 2
+
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.rightMargin: 2
+                            radius: 4
+                            color: "#E2231A"
+                        }
+
+                        StyledText {
+                            text: "Lenovo"
+                            font.pixelSize: Theme.fontSizeMedium
+                            font.weight: Font.Medium
+                            color: root.dimColor
+                        }
+
+                        StyledText {
+                            text: "ThinkPad X230"
+                            font.pixelSize: Theme.fontSizeMedium
+                            font.weight: Font.Bold
+                            color: root.textColor
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    StyledText {
+                        text: DgopService.cpuModel || DgopService.hostname || "System"
+                        isMonospace: true
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: root.dimColor
+                        elide: Text.ElideRight
+                        Layout.maximumWidth: root.width - Theme.spacingM * 2
+                    }
+"""),
+    # 10. CPU + RAM in one bar island: MonitorPill learns an optional second reading, the CPU pill uses it
+    ("Modules/DBar/Widgets/MonitorPill.qml", False,
+     "    property string sortKey: \"\"\n",
+     """    property string sortKey: ""
+    // Claude: optional second reading in the same pill (CPU + RAM island)
+    property string secondIconName: ""
+    property real secondLevel: 0
+    property real secondWarnLevel: 0
+    property real secondDangerLevel: 0
+    property string secondText: "--"
+    property string secondReserveText: ""
+    readonly property color secondLevelColor: secondLevel > secondDangerLevel ? Theme.tempDanger : secondLevel > secondWarnLevel ? Theme.tempWarning : Theme.widgetIconColor
+"""),
+    ("Modules/DBar/Widgets/MonitorPill.qml", False,
+     """                NumericText {
+                    text: root.horizontalText
+                    reserveText: root.minimumWidth ? root.reserveText : ""
+                    font.pixelSize: root.textSize
+                    color: root.contentColor
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+""",
+     """                NumericText {
+                    text: root.horizontalText
+                    reserveText: root.minimumWidth ? root.reserveText : ""
+                    font.pixelSize: root.textSize
+                    color: root.contentColor
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                // Claude: thin divider, then the second reading (CPU + RAM island)
+                Item {
+                    visible: root.secondIconName !== ""
+                    width: Theme.spacingS
+                    height: root.iconSize
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: Math.max(1, Theme.hairline(root.dpr))
+                        height: parent.height * 0.75
+                        radius: width / 2
+                        color: Theme.outlineVariant
+                    }
+                }
+
+                DIcon {
+                    visible: root.secondIconName !== ""
+                    name: root.secondIconName
+                    size: root.iconSize
+                    color: root.secondLevelColor
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                NumericText {
+                    visible: root.secondIconName !== ""
+                    text: root.secondText
+                    reserveText: root.minimumWidth ? root.secondReserveText : ""
+                    font.pixelSize: root.textSize
+                    color: root.contentColor
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+"""),
+    ("Modules/DBar/Widgets/CpuMonitor.qml", False,
+     "    dgopModules: [\"cpu\"]\n",
+     """    dgopModules: ["cpu", "memory"]
+    // Claude: RAM in the same pill (user: CPU + RAM as one island)
+    secondIconName: "developer_board"
+    secondLevel: DgopService.memoryUsage
+    secondWarnLevel: 75
+    secondDangerLevel: 90
+    secondText: DgopService.memoryUsage ? DgopService.memoryUsage.toFixed(0) + "%" : "--%"
+    secondReserveText: "88%"
+"""),
+    # same two-digit reserved width as the RAM reading, so both numbers sit evenly beside their icons
+    ("Modules/DBar/Widgets/CpuMonitor.qml", False,
+     "    reserveText: \"100%\"\n",
+     "    reserveText: \"88%\" // Claude: was \"100%\"; matches the RAM reading in the same pill\n"),
+    # 11. analog clock: thin needle for the seconds instead of a dot
+    ("DCommon/Widgets/DAnalogClock.qml", False,
+     '    Rectangle {\n        id: secondDot\n        visible: root.showSeconds\n\n        readonly property real angle: root.seconds * 6 * Math.PI / 180\n        readonly property real orbitRadius: root.faceRadius * 0.92\n\n        x: root.centerX + orbitRadius * Math.sin(angle) - width / 2\n        y: root.centerY - orbitRadius * Math.cos(angle) - height / 2\n        width: Math.max(10, root.clockSize * 0.07)\n        height: width\n        radius: width / 2\n        color: root.color\n\n        Behavior on x {\n            NumberAnimation {\n                duration: Style.shortDuration\n                easing.type: Style.standardEasing\n            }\n        }\n        Behavior on y {\n            NumberAnimation {\n                duration: Style.shortDuration\n                easing.type: Style.standardEasing\n            }\n        }\n    }\n',
+     '    // Claude: the seconds hand is a thin needle from the centre, like a real watch (stock dms drew a\n    // dot on the rim). The whole layer turns around the clock centre; each tick glides clockwise.\n    Item {\n        id: secondNeedle\n        visible: root.showSeconds\n        anchors.fill: parent\n        rotation: root.seconds * 6\n\n        Rectangle {\n            readonly property real reach: root.faceRadius * 0.92\n            readonly property real tail: root.faceRadius * 0.18\n\n            x: root.centerX - width / 2\n            y: root.centerY - reach\n            width: Math.max(1.5, root.handWidth * 0.2)\n            height: reach + tail\n            radius: width / 2\n            color: root.color\n            antialiasing: true\n        }\n\n        Rectangle {\n            x: root.centerX - width / 2\n            y: root.centerY - height / 2\n            width: Math.max(5, root.handWidth * 0.7)\n            height: width\n            radius: width / 2\n            color: root.color\n            antialiasing: true\n        }\n\n        Behavior on rotation {\n            RotationAnimation {\n                direction: RotationAnimation.Clockwise\n                duration: Style.shortDuration\n                easing.type: Style.standardEasing\n            }\n        }\n    }\n'),
+    # 12. media covers from Flatpak browsers: read Chrome's cover from its private /tmp
+    ("Services/TrackArtService.qml", False,
+     '        // Cover lands after metadata, so poll; commit a content-addressed copy so identical bytes keep an identical url\n        const script = "f=\\"$1\\"; d=\\"$2\\"; i=0; while [ ! -f \\"$f\\" ] && [ \\"$i\\" -lt 20 ]; do sleep 0.15; i=$((i + 1)); done;',
+     '        // Cover lands after metadata, so poll; commit a content-addressed copy so identical bytes keep an identical url\n        // Claude: a Flatpak browser (Chrome) writes its cover into its own private /tmp, which the host sees as\n        // $XDG_RUNTIME_DIR/.flatpak/<app id>/tmp; look there too, or YouTube thumbnails never show.\n        const script = "f=\\"$1\\"; d=\\"$2\\"; i=0; while [ ! -f \\"$f\\" ] && [ \\"$i\\" -lt 20 ]; do case \\"$1\\" in /tmp/?*) for g in \\"$XDG_RUNTIME_DIR\\"/.flatpak/*/tmp/\\"${1#/tmp/}\\"; do [ -f \\"$g\\" ] && f=\\"$g\\"; done;; esac; [ -f \\"$f\\" ] || sleep 0.15; i=$((i + 1)); done;'),
+    # 13. power menus: "Hold to confirm 1 sec" instead of "Hold to confirm (1s)"
+    ("Modules/PowerMenu/PowerMenuContent.qml", False,
+     '            if (root.holdProgress > 0)\n                return totalMs < 1000 ? I18n.tr("Hold to confirm (%1 ms)", "power menu hint, %1 is a number of milliseconds").arg(remainingMs) : I18n.tr("Hold to confirm (%1s)", "power menu hint, %1 is a number of seconds").arg(Math.ceil(remainingMs / 1000));\n            return totalMs < 1000 ? I18n.tr("Hold to confirm (%1 ms)").arg(totalMs) : I18n.tr("Hold to confirm (%1s)").arg(totalMs / 1000);\n',
+     '            // Claude: "Hold to confirm 1 sec" without brackets (user\'s wish; stock read "(1s)")\n            if (root.holdProgress > 0)\n                return totalMs < 1000 ? I18n.tr("Hold to confirm %1 ms").arg(remainingMs) : I18n.tr("Hold to confirm %1 sec").arg(Math.ceil(remainingMs / 1000));\n            return totalMs < 1000 ? I18n.tr("Hold to confirm %1 ms").arg(totalMs) : I18n.tr("Hold to confirm %1 sec").arg(totalMs / 1000);\n'),
+    ("DCommon/Session/LockPowerMenu.qml", False,
+     '                    if (root.holdProgress > 0)\n                        return totalMs < 1000 ? I18n.tr("Hold to confirm (%1 ms)").arg(remainingMs) : I18n.tr("Hold to confirm (%1s)").arg(Math.ceil(remainingMs / 1000));\n                    return totalMs < 1000 ? I18n.tr("Hold to confirm (%1 ms)").arg(totalMs) : I18n.tr("Hold to confirm (%1s)").arg(totalMs / 1000);\n',
+     '                    // Claude: "Hold to confirm 1 sec" without brackets, as in the power menu\n                    if (root.holdProgress > 0)\n                        return totalMs < 1000 ? I18n.tr("Hold to confirm %1 ms").arg(remainingMs) : I18n.tr("Hold to confirm %1 sec").arg(Math.ceil(remainingMs / 1000));\n                    return totalMs < 1000 ? I18n.tr("Hold to confirm %1 ms").arg(totalMs) : I18n.tr("Hold to confirm %1 sec").arg(totalMs / 1000);\n'),
+    # 14. Power Saver dims the backlight to 0.7x of the slider value (readings divided back)
+    ("Services/BrightnessService.qml", False,
+     ["import Quickshell.Io\n",
+      "    property bool suppressOsd: true\n",
+      """    function updateSingleDevice(device) {
+        if (device.class === "leds") {
+            return;
+        }
+""",
+      """    function updateFromBrightnessState(state) {
+        if (!state || !state.devices) {
+            return;
+        }
+""",
+      """        DMSService.sendRequest("brightness.setBrightness", params, response => {
+"""],
+     ["import Quickshell.Io\nimport Quickshell.Services.UPower\n",
+      """    property bool suppressOsd: true
+
+    // Claude: Power Saver dims the laptop backlight to 0.7x of what the slider says (user's wish
+    // 2026-12-09). Slider, brightness keys and OSD keep their 0-100 % scale: only what is sent to the
+    // backlight is multiplied, and readings are divided back. ~/.local/bin/claude-power-saver scales the
+    // backlight itself when the profile really changes (DIM_PERCENT there; keep the two in step), so a
+    // profile change here only re-reads the state and never writes (no double dimming when dms starts).
+    readonly property real claudeDimFactor: PowerProfiles.profile === PowerProfile.PowerSaver ? 0.7 : 1.0
+    property var claudeDimTarget: ({}) // device id -> undimmed linear percent last sent while dimmed
+    onClaudeDimFactorChanged: {
+        claudeDimTarget = ({});
+        suppressOsd = true;
+        osdSuppressTimer.restart();
+        requestBrightnessState();
+    }
+
+    // a backend reading as the slider sees it: the linear percent before dimming
+    function claudeUndim(device) {
+        if (claudeDimFactor >= 1 || !device || device.class !== "backlight" || !(device.max > 1))
+            return device;
+        // the backend maps 1..100 % onto raw 1..max; the target hides its whole-percent rounding
+        let p = (device.current / claudeDimFactor - 1) / (device.max - 1) * 99 + 1;
+        const target = claudeDimTarget[device.id];
+        p = target !== undefined && Math.abs(target - p) < 1.5 ? target : Math.round(p);
+        return Object.assign({}, device, {
+            "currentPercent": Math.max(1, Math.min(100, p))
+        });
+    }
+""",
+      """    function updateSingleDevice(device) {
+        if (device.class === "leds") {
+            return;
+        }
+        device = claudeUndim(device); // Claude: Power Saver dim (see claudeDimFactor)
+""",
+      """    function updateFromBrightnessState(state) {
+        if (!state || !state.devices) {
+            return;
+        }
+        state = Object.assign({}, state, {
+            "devices": state.devices.map(d => claudeUndim(d))
+        }); // Claude: Power Saver dim (see claudeDimFactor)
+""",
+      """        // Claude: Power Saver dim (see claudeDimFactor): the backlight gets 0.7x of the slider value
+        if (claudeDimFactor < 1 && deviceInfo?.class === "backlight") {
+            const linear = isExponential ? Math.pow(clampedValue / 100, params.exponent) * 100 : clampedValue;
+            const targets = Object.assign({}, claudeDimTarget);
+            targets[actualDevice] = linear;
+            claudeDimTarget = targets;
+            const dimmed = isExponential ? clampedValue * Math.pow(claudeDimFactor, 1 / params.exponent) : clampedValue * claudeDimFactor;
+            params.percent = Math.max(1, Math.round(dimmed));
+        }
+        DMSService.sendRequest("brightness.setBrightness", params, response => {
+"""]),
+    # 15. Settings > Bluetooth page, right under Network (Modules/Settings/BluetoothTab.qml from FILES)
+    ("Common/SettingsTabs.qml", False,
+     """                    "hint": I18n.tr("Backend and connection preference")
+                }
+            ]
+        },
+        {
+            "id": "separator_4",""",
+     """                    "hint": I18n.tr("Backend and connection preference")
+                }
+            ]
+        },
+        {
+            // Claude: Bluetooth page (pair, connect, forget), see Modules/Settings/BluetoothTab.qml
+            "id": "bluetooth",
+            "text": I18n.tr("Bluetooth"),
+            "icon": "bluetooth",
+            "tabIndex": 68,
+            "aliases": ["bt"],
+            "hint": I18n.tr("Pair and connect devices", "settings sidebar hint for the bluetooth page")
+        },
+        {
+            "id": "separator_4","""),
+    ("Modals/Settings/SettingsContent.qml", False,
+     """            "network_cellular": "NetworkCellularTab.qml",
+""",
+     """            "network_cellular": "NetworkCellularTab.qml",
+            "bluetooth": "BluetoothTab.qml", // Claude: Bluetooth page
+"""),
+    ("translations/settings_search_index.json", False,
+     """[
+  {
+    "section": "wallpaperAdvanced",""",
+     """[
+  {"section": "bluetoothAdapter", "label": "Bluetooth", "tabIndex": 68, "category": "Bluetooth", "keywords": ["bluetooth", "bt", "adapter", "radio", "on", "off", "discoverable", "visible"], "icon": "bluetooth"},
+  {"section": "bluetoothPaired", "label": "My devices", "tabIndex": 68, "category": "Bluetooth", "keywords": ["bluetooth", "bt", "paired", "devices", "connect", "disconnect", "forget", "headphones", "headset", "mouse", "keyboard"], "icon": "devices"},
+  {"section": "bluetoothAvailable", "label": "Available devices", "tabIndex": 68, "category": "Bluetooth", "keywords": ["bluetooth", "bt", "scan", "search", "nearby", "pair", "pairing", "add", "new", "headphones", "mouse", "keyboard"], "icon": "bluetooth_searching"},
+  {
+    "section": "wallpaperAdvanced","""),
+    # 16. System Monitor widget, GPU tile: usage % (big, with bar and graph) from claude-gpu-usage.service,
+    #     temperature moved top right like the CPU's
+    ('Modules/BuiltinDesktopPlugins/SystemMonitorWidget.qml', False,
+     ['import QtQuick.Layouts\nimport qs.Common\n', '    property var diskWriteHistory: []\n', '        diskWriteHistory = [];\n    }\n', '    function sampleData() {\n', '        onTriggered: root.sampleData()\n    }\n', '                            case "disk":\n                                return true;\n', '                                case "disk":\n                                    return root.diskReadHistory;\n', '                                StyledText {\n                                    visible: tile.tileType === "mem"\n                                    text: DgopService.formatSystemMemory(DgopService.usedMemoryKB)\n', '                                Item {\n                                    Layout.fillWidth: true\n                                }\n\n                                StyledText {\n                                    visible: tile.tileType === "cpu" && root.showCpuTemp', '                                StyledText {\n                                    property real temp: parent.gpu?.temperature ?? 0\n                                    text: temp > 0 ? temp.toFixed(0) + "°C" : "--"\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeXLarge\n                                    font.weight: Theme.fontWeightMedium\n                                    color: root.textColor\n                                    Layout.alignment: tile.span > 1 ? Qt.AlignHCenter : Qt.AlignLeft\n                                }\n                                StyledText {\n                                    text: parent.gpu?.displayName ?? ""\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeSmall\n                                    color: root.dimColor\n                                    Layout.fillWidth: true\n                                    horizontalAlignment: tile.span > 1 ? Text.AlignHCenter : Text.AlignLeft\n                                    elide: Text.ElideRight\n                                }\n', '                                visible: tile.tileType === "cpu" || tile.tileType === "mem"\n', '                                    property real pct: tile.tileType === "cpu" ? DgopService.cpuUsage / 100 : DgopService.memoryUsage / 100\n'],
+     ['import QtQuick.Layouts\nimport Quickshell.Io\nimport qs.Common\n', '    property var diskWriteHistory: []\n    // Claude: GPU usage (render engine busy %) from claude-gpu-usage.service, -1 = not available\n    property var gpuHistory: []\n    property real gpuUsage: -1\n', '        diskWriteHistory = [];\n        gpuHistory = [];\n    }\n', '    function sampleData() {\n        if (showGpuTemp && selectedGpuPciId) {\n            gpuUsageFile.reload();\n            if (gpuUsage >= 0)\n                gpuHistory = Format.addToHistory(gpuHistory, gpuUsage, historySize);\n        }\n', '        onTriggered: root.sampleData()\n    }\n\n    // Claude: written once a second by claude-gpu-usage.service (/usr/local/bin/claude-gpu-usage)\n    FileView {\n        id: gpuUsageFile\n        path: "/run/claude-gpu-usage/usage"\n        printErrors: false\n        onLoaded: {\n            const v = parseFloat(text());\n            root.gpuUsage = isNaN(v) ? -1 : v;\n        }\n        onLoadFailed: root.gpuUsage = -1\n    }\n', '                            case "disk":\n                                return true;\n                            case "gpu":\n                                return root.gpuHistory.length > 0;\n', '                                case "disk":\n                                    return root.diskReadHistory;\n                                case "gpu":\n                                    return root.gpuHistory;\n', '                                // Claude: GPU temperature top right, like the CPU\'s\n                                StyledText {\n                                    property real temp: tile.tileType === "gpu" ? (root.getGpuInfo()?.temperature ?? 0) : 0\n                                    visible: temp > 0\n                                    text: temp.toFixed(0) + "°"\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeSmall\n                                    color: temp > 80 ? Theme.error : (temp > 60 ? Theme.warning : root.dimColor)\n                                }\n\n                                StyledText {\n                                    visible: tile.tileType === "mem"\n                                    text: DgopService.formatSystemMemory(DgopService.usedMemoryKB)\n', '                                // Claude: GPU name next to the "GPU" label (its own line left no room for the bar)\n                                StyledText {\n                                    visible: tile.tileType === "gpu"\n                                    text: root.getGpuInfo()?.displayName ?? ""\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeSmall\n                                    color: root.dimColor\n                                    elide: Text.ElideRight\n                                    Layout.fillWidth: true\n                                }\n\n                                Item {\n                                    Layout.fillWidth: true\n                                }\n\n                                StyledText {\n                                    visible: tile.tileType === "cpu" && root.showCpuTemp', '                                // Claude: usage where the temperature was (temperature top right, name next to "GPU")\n                                StyledText {\n                                    text: root.gpuUsage >= 0 ? root.gpuUsage.toFixed(0) + "%" : "--"\n                                    isMonospace: true\n                                    font.pixelSize: Theme.fontSizeXLarge\n                                    font.weight: Theme.fontWeightMedium\n                                    color: root.textColor\n                                    Layout.alignment: tile.span > 1 ? Qt.AlignHCenter : Qt.AlignLeft\n                                }\n', '                                visible: tile.tileType === "cpu" || tile.tileType === "mem" || (tile.tileType === "gpu" && root.gpuUsage >= 0)\n', '                                    property real pct: tile.tileType === "cpu" ? DgopService.cpuUsage / 100 : tile.tileType === "gpu" ? root.gpuUsage / 100 : DgopService.memoryUsage / 100\n']),
+]
+
+def add_files(root):
+    for d, _, files in os.walk(FILES):
+        for f in files:
+            src = os.path.join(d, f)
+            rel = os.path.relpath(src, FILES)
+            dst = os.path.join(root, rel)
+            data = open(src, "rb").read()
+            if os.path.isfile(dst) and open(dst, "rb").read() == data:
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.exists(dst):
+                os.chmod(dst, 0o644)
+            open(dst, "wb").write(data)
+            print(f"added: {rel}")
+
+def apply(root):
+    add_files(root)
+    ok_required = True
+    for rel, required, old, new in PATCHES:
+        olds = old if isinstance(old, list) else [old]
+        news = new if isinstance(new, list) else [new]
+        path = os.path.join(root, rel)
+        text = open(path, encoding="utf-8").read()
+        if all(n in text for n in news):
+            print(f"already patched: {rel}")
+            continue
+        if any(text.count(o) != 1 for o in olds):
+            print(f"{'REQUIRED' if required else 'optional'} patch does not apply: {rel}", file=sys.stderr)
+            ok_required = ok_required and not required
+            continue
+        for o, n in zip(olds, news):
+            text = text.replace(o, n)
+        os.chmod(path, 0o644)
+        open(path, "w", encoding="utf-8").write(text)
+        print(f"patched: {rel}")
+    return ok_required
+
+if os.path.isfile(os.path.join(DEST, ".patched")):
+    apply(DEST)          # existing copy: add any missing patches
+    sys.exit(0)
+
+runtime = f"/run/user/{os.getuid()}/dms-shell"
+dirs = sorted(glob.glob(runtime + "/*/"), key=os.path.getmtime, reverse=True)
+src = next((d for d in dirs if os.path.isfile(os.path.join(d, "shell.qml"))), None)
+if not src:
+    sys.exit("no extracted dms UI found (start dms once with the stock UI first)")
+os.makedirs(BASE, exist_ok=True)
+tmp = DEST + ".tmp"
+shutil.rmtree(tmp, ignore_errors=True)
+shutil.copytree(src, tmp, symlinks=True)
+for d, _, files in os.walk(tmp):
+    os.chmod(d, 0o755)
+    for f in files:
+        p = os.path.join(d, f)
+        if not os.path.islink(p):
+            os.chmod(p, 0o644)
+if not apply(tmp):
+    shutil.rmtree(tmp, ignore_errors=True)
+    sys.exit("dms changed, required patch no longer applies; staying on the stock UI")
+open(os.path.join(tmp, ".patched"), "w").write(datetime.datetime.now().isoformat() + "\n")
+for old in os.listdir(BASE):               # keep only this version
+    if old != os.path.basename(tmp):
+        shutil.rmtree(os.path.join(BASE, old), ignore_errors=True)
+os.rename(tmp, DEST)
+print("patched UI ready:", DEST)

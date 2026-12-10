@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""mpris-control-bridge, made by Claude.
+
+Some players publish MPRIS with CanControl=false although Play/Pause/Next/Previous work fine.
+QQ Music (an old Electron/Chromium 80 inside its flatpak) does this; Quickshell (dms) then greys out
+every media button and ignores media keys. This re-publishes each such player as
+org.mpris.MediaPlayer2.bridged_<original name> with CanControl=true and forwards every call,
+property and signal to the original. dms-ui-patch makes dms hide an original that has a bridge.
+Known flatpak apps also get a proper name and icon (QQ Music shows as "QQ音乐", not "Chromium").
+
+Covers: QQ Music publishes no picture (mpris:artUrl), so the island and the dash showed an empty
+placeholder where the album cover goes. For QQ Music the bridge looks the playing song up on
+Apple's public iTunes Search API (title + artist) and adds its album cover (600x600) to the
+metadata; dms downloads it into ~/.cache/dms/imagecache. Media pictures there that nothing has
+looked at for 30 days are deleted (checked at start and once a day), so the cache does not grow.
+
+Runs as the systemd user service mpris-control-bridge.service.
+"""
+import json
+import difflib
+import re
+import os
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+from gi.repository import Gio, GLib
+
+PREFIX = "org.mpris.MediaPlayer2."
+BRIDGE_PREFIX = PREFIX + "bridged_"
+SKIP = {PREFIX + "playerctld"}
+PATH = "/org/mpris/MediaPlayer2"
+ROOT_IF = "org.mpris.MediaPlayer2"
+PLAYER_IF = ROOT_IF + ".Player"
+PROPS_IF = "org.freedesktop.DBus.Properties"
+
+# flatpak app id -> (Identity, DesktopEntry) shown instead of the generic "Chromium"
+KNOWN_APPS = {
+    "com.qq.QQmusic": ("QQ音乐", "com.qq.QQmusic"),
+}
+# flatpak apps that publish no cover: the bridge finds it on iTunes
+COVER_APPS = {"com.qq.QQmusic"}
+# dms's downloaded (remote_*) and copied (art_*) media pictures
+ART_CACHE = os.path.expanduser("~/.cache/dms/imagecache")
+ART_MAX_AGE = 30 * 86400
+
+XML = """<node>
+ <interface name="org.mpris.MediaPlayer2">
+  <method name="Raise"/>
+  <method name="Quit"/>
+  <property name="CanQuit" type="b" access="read"/>
+  <property name="CanRaise" type="b" access="read"/>
+  <property name="HasTrackList" type="b" access="read"/>
+  <property name="Identity" type="s" access="read"/>
+  <property name="DesktopEntry" type="s" access="read"/>
+  <property name="SupportedUriSchemes" type="as" access="read"/>
+  <property name="SupportedMimeTypes" type="as" access="read"/>
+ </interface>
+ <interface name="org.mpris.MediaPlayer2.Player">
+  <method name="Next"/>
+  <method name="Previous"/>
+  <method name="Pause"/>
+  <method name="PlayPause"/>
+  <method name="Stop"/>
+  <method name="Play"/>
+  <method name="Seek"><arg direction="in" name="Offset" type="x"/></method>
+  <method name="SetPosition"><arg direction="in" name="TrackId" type="o"/><arg direction="in" name="Position" type="x"/></method>
+  <method name="OpenUri"><arg direction="in" name="Uri" type="s"/></method>
+  <signal name="Seeked"><arg name="Position" type="x"/></signal>
+  <property name="PlaybackStatus" type="s" access="read"/>
+  <property name="LoopStatus" type="s" access="readwrite"/>
+  <property name="Rate" type="d" access="readwrite"/>
+  <property name="Shuffle" type="b" access="readwrite"/>
+  <property name="Metadata" type="a{sv}" access="read"/>
+  <property name="Volume" type="d" access="readwrite"/>
+  <property name="Position" type="x" access="read"/>
+  <property name="MinimumRate" type="d" access="read"/>
+  <property name="MaximumRate" type="d" access="read"/>
+  <property name="CanGoNext" type="b" access="read"/>
+  <property name="CanGoPrevious" type="b" access="read"/>
+  <property name="CanPlay" type="b" access="read"/>
+  <property name="CanPause" type="b" access="read"/>
+  <property name="CanSeek" type="b" access="read"/>
+  <property name="CanControl" type="b" access="read"/>
+ </interface>
+</node>"""
+NODE = Gio.DBusNodeInfo.new_for_xml(XML)
+IFACES = {i.name: i for i in NODE.interfaces}
+SIGNATURES = {i.name: {p.name: p.signature for p in i.properties} for i in NODE.interfaces}
+# a player that leaves these out still has to answer them
+DEFAULTS = {
+    ROOT_IF: {"CanQuit": False, "CanRaise": False, "HasTrackList": False, "Identity": "",
+              "SupportedUriSchemes": [], "SupportedMimeTypes": []},
+    PLAYER_IF: {"PlaybackStatus": "Stopped", "Rate": 1.0, "Metadata": {}, "Volume": 1.0, "Position": 0,
+                "MinimumRate": 1.0, "MaximumRate": 1.0, "CanGoNext": False, "CanGoPrevious": False,
+                "CanPlay": False, "CanPause": False, "CanSeek": False},
+}
+
+
+def log(*args):
+    print(*args, file=sys.stderr, flush=True)
+
+
+def vardict(v):
+    """a{sv} GVariant -> {name: GVariant}; values keep their exact D-Bus types."""
+    out = {}
+    for i in range(v.n_children()):
+        entry = v.get_child_value(i)
+        out[entry.get_child_value(0).get_string()] = entry.get_child_value(1).get_variant()
+    return out
+
+
+def _norm(text):
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+COVERS = {}   # (title, artist) -> cover url, "" when QQ Music has none
+SEARCHING = set()   # keys with a search under way
+COVER_RETRIES = (30, 120, 600)   # seconds to wait before searching again after a failed search
+
+
+def _search_itunes(term):
+    query = urllib.parse.urlencode({"term": term, "entity": "song", "limit": 15, "country": "TW"})
+    request = urllib.request.Request("https://itunes.apple.com/search?" + query,
+                                     headers={"User-Agent": "mpris-control-bridge"})
+    with urllib.request.urlopen(request, timeout=8) as reply:
+        return json.load(reply).get("results", [])
+
+
+def find_cover(title, artist):
+    """Album cover of the song from Apple's public iTunes Search API: url, "" if none, None on error.
+
+    QQ Music's own search no longer answers anonymous requests (the old endpoint gives HTTP 500, the
+    new one an empty list), so the covers come from iTunes. Its names are often Traditional Chinese
+    while QQ Music's are Simplified (挂机 / 掛機), so a match counts title similarity and the artist."""
+    plain = re.sub(r"\s*[(（\[【][^)）\]】]*[)）\]】]", "", title).strip() or title   # drop "(Explicit)", "(清新版)"
+    try:
+        songs = _search_itunes(f"{plain} {artist}".strip())
+        if not songs and artist:
+            songs = _search_itunes(plain)
+    except Exception as e:
+        log(f"cover search for {title!r} failed: {e}")
+        return None
+    want_titles = {t for t in (_norm(title), _norm(plain)) if t}
+    want_artist = _norm(artist)
+
+    def score(song):
+        name = _norm(song.get("trackName", ""))
+        if not name or not want_titles:
+            return 0
+        if name in want_titles:
+            s = 4
+        elif any(name in t or t in name for t in want_titles):
+            s = 2
+        elif max(difflib.SequenceMatcher(None, name, t).ratio() for t in want_titles) >= 0.5:
+            s = 1
+        else:
+            s = 0
+        singer = _norm(song.get("artistName", ""))
+        if want_artist and singer and (want_artist in singer or singer in want_artist):
+            s += 2
+        return s
+
+    best = max(songs, key=score, default=None)   # ties keep iTunes' own order
+    if best is None or score(best) < 2:          # the artist alone, or a close title, is enough
+        return ""
+    art = best.get("artworkUrl100", "")
+    return art.replace("100x100bb", "600x600bb") if art else ""
+
+
+def prune_art_cache():
+    """Delete media pictures in dms's image cache that were not looked at for ART_MAX_AGE."""
+    now = time.time()
+    try:
+        names = os.listdir(ART_CACHE)
+    except OSError:
+        return True
+    for n in names:
+        if not n.startswith(("remote_", "art_")):
+            continue
+        p = os.path.join(ART_CACHE, n)
+        try:
+            st = os.stat(p)
+            if now - max(st.st_atime, st.st_mtime) > ART_MAX_AGE:
+                os.remove(p)
+        except OSError:
+            pass
+    return True
+
+
+def flatpak_app_of(bus, name):
+    """flatpak app id behind a bus name (its xdg-dbus-proxy runs inside the app's sandbox)."""
+    try:
+        pid = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                            "GetConnectionUnixProcessID", GLib.Variant("(s)", (name,)),
+                            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+        with open(f"/proc/{pid}/root/.flatpak-info", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("name="):
+                    return line.strip()[5:]
+    except Exception:
+        pass
+    return None
+
+
+class Bridge:
+    def __init__(self, bus, source):
+        self.bus = bus
+        self.source = source
+        self.owner = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                   "GetNameOwner", GLib.Variant("(s)", (source,)), GLib.VariantType("(s)"),
+                                   Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+        self.props = {ROOT_IF: self._get_all(ROOT_IF), PLAYER_IF: self._get_all(PLAYER_IF)}
+        self.overrides = {ROOT_IF: {}, PLAYER_IF: {"CanControl": GLib.Variant("b", True)}}
+        app = flatpak_app_of(bus, source)
+        self.covers = app in COVER_APPS
+        self.cover_key = None
+        self.cover_url = ""
+        self.closed = False
+        if app in KNOWN_APPS:
+            identity, desktop = KNOWN_APPS[app]
+            self.overrides[ROOT_IF]["Identity"] = GLib.Variant("s", identity)
+            self.overrides[ROOT_IF]["DesktopEntry"] = GLib.Variant("s", desktop)
+        self.name = BRIDGE_PREFIX + source[len(PREFIX):].replace(".", "_").replace("-", "_")
+        # a connection of its own: every MPRIS player lives at the same object path
+        self.conn = Gio.DBusConnection.new_for_address_sync(
+            Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None),
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+        self.reg = [self.conn.register_object(PATH, IFACES[i], self._method, self._get, self._set)
+                    for i in (ROOT_IF, PLAYER_IF)]
+        self.subs = [
+            bus.signal_subscribe(self.owner, PROPS_IF, "PropertiesChanged", PATH, None,
+                                 Gio.DBusSignalFlags.NONE, self._on_changed),
+            bus.signal_subscribe(self.owner, PLAYER_IF, "Seeked", PATH, None,
+                                 Gio.DBusSignalFlags.NONE, self._on_seeked),
+        ]
+        self.own = Gio.bus_own_name_on_connection(self.conn, self.name, Gio.BusNameOwnerFlags.NONE, None, None)
+        log(f"bridging {source} ({app or 'not a flatpak'}) as {self.name}")
+        self._want_cover()
+
+    def _get_all(self, iface):
+        try:
+            return vardict(self.bus.call_sync(self.owner, PATH, PROPS_IF, "GetAll", GLib.Variant("(s)", (iface,)),
+                                              GLib.VariantType("(a{sv})"), Gio.DBusCallFlags.NONE, 2000,
+                                              None).get_child_value(0))
+        except GLib.Error as e:
+            log(f"GetAll {iface} on {self.source}: {e.message}")
+            return {}
+
+    def _want_cover(self):
+        """Look up the cover of the current track when the player gives none."""
+        if not self.covers:
+            return
+        meta = self.props[PLAYER_IF].get("Metadata")
+        meta = meta.unpack() if meta is not None and meta.get_type_string() == "a{sv}" else {}
+        title = str(meta.get("xesam:title") or "")
+        artists = meta.get("xesam:artist") or []
+        artist = " ".join(artists) if isinstance(artists, list) else str(artists)
+        key = (title, artist) if title and not meta.get("mpris:artUrl") else None
+        if key == self.cover_key:
+            return
+        self.cover_key = key
+        self.cover_url = COVERS.get(key, "") if key else ""
+        if key and key not in COVERS:
+            self._search_cover(key, 0)
+
+    def _search_cover(self, key, attempt):
+        if key in SEARCHING or key in COVERS or key != self.cover_key or self.closed:
+            return False
+        SEARCHING.add(key)
+        threading.Thread(target=lambda: GLib.idle_add(self._cover_found, key, find_cover(*key), attempt),
+                         daemon=True).start()
+        return False
+
+    def _cover_found(self, key, url, attempt=0):
+        SEARCHING.discard(key)
+        if url is None and attempt < len(COVER_RETRIES) and key == self.cover_key and not self.closed:
+            GLib.timeout_add_seconds(COVER_RETRIES[attempt], self._search_cover, key, attempt + 1)
+        if url is not None:
+            if len(COVERS) > 500:
+                COVERS.clear()
+            COVERS[key] = url
+        if url and key == self.cover_key and not self.closed:
+            self.cover_url = url
+            self.conn.emit_signal(None, PATH, PROPS_IF, "PropertiesChanged",
+                                  GLib.Variant("(sa{sv}as)", (PLAYER_IF,
+                                               {"Metadata": self._value(PLAYER_IF, "Metadata")}, [])))
+        return False
+
+    def _value(self, iface, prop):
+        if prop in self.overrides[iface]:
+            return self.overrides[iface][prop]
+        if iface == PLAYER_IF and prop == "Metadata" and self.cover_url:
+            meta = self.props[PLAYER_IF].get("Metadata")
+            entries = vardict(meta) if meta is not None and meta.get_type_string() == "a{sv}" else {}
+            entries["mpris:artUrl"] = GLib.Variant("s", self.cover_url)
+            return GLib.Variant("a{sv}", entries)
+        sig = SIGNATURES[iface].get(prop)
+        if sig is None:
+            return None
+        if prop == "Position":     # never signalled, so always ask
+            try:
+                return self.bus.call_sync(self.owner, PATH, PROPS_IF, "Get", GLib.Variant("(ss)", (iface, prop)),
+                                          GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 1000,
+                                          None).get_child_value(0).get_variant()
+            except GLib.Error:
+                return GLib.Variant("x", 0)
+        if prop in self.props[iface] and self.props[iface][prop].get_type_string() == sig:
+            return self.props[iface][prop]
+        if prop in DEFAULTS.get(iface, {}):
+            return GLib.Variant(sig, DEFAULTS[iface][prop])
+        return None
+
+    def _get(self, conn, sender, path, iface, prop):
+        return self._value(iface, prop)
+
+    def _set(self, conn, sender, path, iface, prop, value):
+        try:
+            self.bus.call_sync(self.owner, PATH, PROPS_IF, "Set", GLib.Variant("(ssv)", (iface, prop, value)),
+                               None, Gio.DBusCallFlags.NONE, 2000, None)
+            return True
+        except GLib.Error as e:
+            log(f"Set {prop}: {e.message}")
+            return False
+
+    def _method(self, conn, sender, path, iface, method, params, invocation):
+        def done(bus, res):
+            try:
+                bus.call_finish(res)
+                invocation.return_value(None)
+            except GLib.Error as e:
+                invocation.return_gerror(e)
+        self.bus.call(self.owner, PATH, iface, method, params, None, Gio.DBusCallFlags.NONE, 5000, None, done)
+
+    def _on_changed(self, bus, sender, path, iface, signal, params):
+        changed_iface = params.get_child_value(0).get_string()
+        changed = vardict(params.get_child_value(1))
+        invalidated = params.get_child_value(2).unpack()
+        if changed_iface not in self.props:
+            return
+        self.props[changed_iface].update(changed)
+        if invalidated:
+            self.props[changed_iface] = self._get_all(changed_iface)
+            changed = dict(changed, **{p: None for p in invalidated})
+        if changed_iface == PLAYER_IF and "Metadata" in changed:
+            self._want_cover()     # before forwarding, so a new track never carries the old cover
+        out = {}
+        for prop in changed:
+            if prop in self.overrides[changed_iface]:
+                continue
+            v = self._value(changed_iface, prop)
+            if v is not None:
+                out[prop] = v
+        if out:
+            self.conn.emit_signal(None, PATH, PROPS_IF, "PropertiesChanged",
+                                  GLib.Variant("(sa{sv}as)", (changed_iface, out, [])))
+
+    def _on_seeked(self, bus, sender, path, iface, signal, params):
+        self.conn.emit_signal(None, PATH, PLAYER_IF, "Seeked", params)
+
+    def close(self):
+        self.closed = True
+        for s in self.subs:
+            self.bus.signal_unsubscribe(s)
+        Gio.bus_unown_name(self.own)
+        for r in self.reg:
+            self.conn.unregister_object(r)
+        self.conn.close_sync(None)
+        log(f"stopped bridging {self.source}")
+
+
+class Manager:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.bridges = {}
+        self.bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                                  "/org/freedesktop/DBus", None, Gio.DBusSignalFlags.NONE, self._on_owner)
+        names = self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                   "ListNames", None, GLib.VariantType("(as)"), Gio.DBusCallFlags.NONE, 2000,
+                                   None).unpack()[0]
+        for n in names:
+            self._consider(n)
+
+    @staticmethod
+    def _wanted(name):
+        return name.startswith(PREFIX) and not name.startswith(BRIDGE_PREFIX) and name not in SKIP
+
+    def _on_owner(self, bus, sender, path, iface, signal, params):
+        name, old, new = params.unpack()
+        if not self._wanted(name):
+            return
+        if old and name in self.bridges:
+            self.bridges.pop(name).close()
+        if new:
+            # give the player a moment to export its object before reading it
+            GLib.timeout_add(700, lambda: self._consider(name) and False)
+
+    def _consider(self, name, tries=3):
+        if not self._wanted(name) or name in self.bridges:
+            return False
+        try:
+            can = self.bus.call_sync(name, PATH, PROPS_IF, "Get", GLib.Variant("(ss)", (PLAYER_IF, "CanControl")),
+                                     GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 2000,
+                                     None).get_child_value(0).get_variant().unpack()
+        except GLib.Error:
+            if tries > 1:
+                GLib.timeout_add(1000, lambda: self._consider(name, tries - 1) and False)
+            return False
+        if can:
+            return False
+        try:
+            self.bridges[name] = Bridge(self.bus, name)
+        except GLib.Error as e:
+            log(f"cannot bridge {name}: {e.message}")
+        return False
+
+
+if __name__ == "__main__":
+    Manager()
+    prune_art_cache()
+    GLib.timeout_add_seconds(86400, prune_art_cache)
+    GLib.MainLoop().run()

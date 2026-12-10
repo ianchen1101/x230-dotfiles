@@ -1,0 +1,12 @@
+{
+    "id": "controlIsland",
+    "name": "Control Island (Wi-Fi, sound, power)",
+    "description": "Wi-Fi, sound and power in one pill. Click Wi-Fi/sound for the control center, click power for the power menu.",
+    "version": "1.0.0",
+    "author": "local",
+    "icon": "power_settings_new",
+    "type": "widget",
+    "capabilities": ["dankbar-widget"],
+    "component": "./ControlIsland.qml",
+    "permissions": ["process"]
+}

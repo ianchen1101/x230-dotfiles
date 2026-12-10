@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=New Terminal
+Name[zh_TW]=新終端機
+Comment=Open a new terminal window (Dock button; every click opens another one)
+Exec=kitty --directory /home/ianchen1101
+Icon=utilities-terminal
+Terminal=false
+NoDisplay=true
+Categories=System;TerminalEmulator;

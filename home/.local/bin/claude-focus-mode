@@ -1,0 +1,25 @@
+#!/bin/sh
+# F11 focus mode steps, run by hyprland.lua (Claude). Usage: claude-focus-mode on|off WINDOW_ADDRESS
+# One run at a time: a quick second F11 waits for the first to finish instead of mixing with it.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/claude-focus-mode.lock"
+flock 9
+mode=$1
+addr=$2
+if [ "$mode" = on ]; then
+	# close the top bar and slide the Dock away, then maximize once the space is free
+	dms ipc call focusmode on >/dev/null 2>&1
+	sleep 0.06
+	hyprctl dispatch "claude_focus_apply(\"$addr\", true)" >/dev/null
+else
+	# rebuild the top bar while it still reserves no space, wait until it is on screen and sliding down,
+	# then give the space back (Dock slides up) and unmaximize: the window moves once, with both bars
+	dms ipc call focusmode bar >/dev/null 2>&1
+	i=0
+	while [ $i -lt 50 ] && ! hyprctl layers | grep -q 'namespace: dms:dankisland'; do
+		sleep 0.02
+		i=$((i + 1))
+	done
+	sleep 0.12
+	dms ipc call focusmode off >/dev/null 2>&1
+	hyprctl dispatch "claude_focus_apply(\"$addr\", false)" >/dev/null
+fi

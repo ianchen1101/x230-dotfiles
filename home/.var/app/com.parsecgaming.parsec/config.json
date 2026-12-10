@@ -1,0 +1,26 @@
+[
+	"See https://parsec.app/config for documentation and example. JSON must be valid before saving or file be will be erased.",
+	{
+		"app_changelog_ver": {
+			"value": 8
+		},
+		"app_channel": {
+			"value": "release4"
+		},
+		"app_flags": {
+			"value": 1
+		},
+		"client_bad_decoders": {
+			"value": 4
+		},
+		"client_decoder_h265": {
+			"value": false
+		},
+		"client_overlay_button_x": {
+			"value": 961172736
+		},
+		"client_overlay_button_y": {
+			"value": 894901696
+		}
+	}
+]

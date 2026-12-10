@@ -1,0 +1,13 @@
+[Desktop Entry]
+# Claude: user copy; Exec goes through ~/.local/bin/qqmusic-launch (keeps Chrome media controls working)
+Name=QQ Music
+Name[zh_CN]=QQ音乐
+Exec=/home/ianchen1101/.local/bin/qqmusic-launch %U
+Terminal=false
+Type=Application
+Icon=com.qq.QQmusic
+StartupWMClass=QQMusic
+Comment=Tencent QQMusic
+Comment[zh_CN]=QQ音乐
+Categories=AudioVideo;
+X-Flatpak=com.qq.QQmusic

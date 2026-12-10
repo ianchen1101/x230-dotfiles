@@ -1,0 +1,12 @@
+{
+    "id": "imeIndicator",
+    "name": "Input Method Indicator",
+    "description": "Shows EN for English or 注 for Zhuyin (fcitx5). Click to switch, right click for Fcitx settings.",
+    "version": "1.0.0",
+    "author": "local",
+    "icon": "keyboard",
+    "type": "widget",
+    "capabilities": ["dankbar-widget"],
+    "component": "./ImeIndicator.qml",
+    "permissions": ["process"]
+}

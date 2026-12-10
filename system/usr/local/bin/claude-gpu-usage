@@ -1,0 +1,54 @@
+#!/usr/bin/python3 -I
+"""GPU usage for the desktop System Monitor widget (Claude, 2026-12-10).
+
+Once a second, reads how long the GPU's render engine (rcs0, the part that draws: compositor, browser,
+games) was busy, from the i915 PMU counter, and writes the busy percentage (0-100) to
+$RUNTIME_DIRECTORY/usage = /run/claude-gpu-usage/usage. Dux Shell's own GPU usage reads 100 % all the
+time on Ivy Bridge (it misses the GPU's deep sleep state, RC6p), and Gen7 has no per-program GPU stats,
+so this counter is the reliable source. Run by /etc/systemd/system/claude-gpu-usage.service as a
+throwaway user with one capability, CAP_PERFMON (system-wide PMU counters need it).
+"""
+import ctypes
+import os
+import struct
+import time
+
+PMU = "/sys/bus/event_source/devices/i915"
+OUT = os.environ.get("RUNTIME_DIRECTORY", "/run/claude-gpu-usage")
+SYS_PERF_EVENT_OPEN = 298  # x86_64
+
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def open_counter(event):
+    pmu_type = int(open(f"{PMU}/type").read())
+    config = int(open(f"{PMU}/events/{event}").read().split("=")[1], 16)
+    cpu = int(open(f"{PMU}/cpumask").read().split(",")[0].split("-")[0])
+    attr = bytearray(128)  # struct perf_event_attr: only type, size and config are needed
+    struct.pack_into("IIQ", attr, 0, pmu_type, len(attr), config)
+    fd = libc.syscall(SYS_PERF_EVENT_OPEN, ctypes.create_string_buffer(bytes(attr)), -1, cpu, -1, 0)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), f"perf_event_open {event}")
+    return fd
+
+
+def write(percent):
+    tmp = os.path.join(OUT, ".usage")
+    with open(tmp, "w") as f:
+        f.write(f"{percent}\n")
+    os.replace(tmp, os.path.join(OUT, "usage"))  # readers never see a half-written file
+
+
+fd = open_counter("rcs0-busy")
+
+
+def busy_ns():
+    return struct.unpack("Q", os.read(fd, 8))[0]
+
+
+prev_busy, prev_time = busy_ns(), time.monotonic_ns()
+while True:
+    time.sleep(1)
+    busy, now = busy_ns(), time.monotonic_ns()
+    write(round(min(100, max(0, 100 * (busy - prev_busy) / max(1, now - prev_time)))))
+    prev_busy, prev_time = busy, now

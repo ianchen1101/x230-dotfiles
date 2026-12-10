@@ -1,0 +1,5 @@
+[Environment]
+IBUS_USE_PORTAL=1
+XMODIFIERS=@im=fcitx
+GTK_IM_MODULE=fcitx
+QT_IM_MODULE=ibus

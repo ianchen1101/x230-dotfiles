@@ -1,0 +1,7 @@
+[Context]
+filesystems=host-os:ro;
+
+[Environment]
+LIBVA_DRIVER_NAME=i965
+LD_LIBRARY_PATH=/home/ianchen1101/.var/app/com.google.Chrome/host-libva
+LIBVA_DRIVERS_PATH=/run/host/usr/lib/dri

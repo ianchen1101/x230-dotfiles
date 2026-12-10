@@ -1,0 +1,19 @@
+[Unit]
+Description=GPU usage for the desktop System Monitor widget (Claude)
+Documentation=file:/usr/local/bin/claude-gpu-usage
+
+[Service]
+ExecStart=/usr/local/bin/claude-gpu-usage
+# a throwaway user with only the right to read system-wide performance counters
+DynamicUser=yes
+AmbientCapabilities=CAP_PERFMON
+CapabilityBoundingSet=CAP_PERFMON
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateNetwork=yes
+RuntimeDirectory=claude-gpu-usage
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

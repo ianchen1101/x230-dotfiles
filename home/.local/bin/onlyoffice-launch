@@ -1,0 +1,32 @@
+#!/bin/sh
+# Claude: starts ONLYOFFICE (its app menu entry, opening Office files, the Dock).
+# Before and right after start it runs onlyoffice-cjk-fallback, so Chinese text
+# written in Arial/Calibri shows in 思源黑體 instead of 標楷體, also after
+# ONLYOFFICE rebuilds its font list (it does that when installed fonts change).
+fix="$HOME/.local/bin/onlyoffice-cjk-fallback"
+cache="$HOME/.var/app/org.onlyoffice.desktopeditors/data/onlyoffice/desktopeditors/data/fonts/AllFonts.js"
+
+"$fix" >/dev/null 2>&1
+before=$(stat -c %Y "$cache" 2>/dev/null)
+(
+  i=0
+  while [ $i -lt 60 ]; do
+    sleep 0.5
+    now=$(stat -c %Y "$cache" 2>/dev/null)
+    if [ -n "$now" ] && [ "$now" != "$before" ]; then
+      sleep 1
+      "$fix"
+      break
+    fi
+    i=$((i + 1))
+  done
+) >/dev/null 2>&1 &
+
+case "$1" in
+  --new:*)
+    exec /usr/bin/flatpak run --branch=stable --arch=x86_64 --command=desktopeditors \
+      org.onlyoffice.desktopeditors "$@" ;;
+  *)
+    exec /usr/bin/flatpak run --branch=stable --arch=x86_64 --command=desktopeditors \
+      --file-forwarding org.onlyoffice.desktopeditors @@u "$@" @@ ;;
+esac

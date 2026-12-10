@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Code
+Comment=Claude Code in a terminal window
+Exec=kitty --class claude-code --title "Claude Code" --directory /home/ianchen1101 bash -c "/home/ianchen1101/.local/bin/claude; exec bash"
+Icon=claude-code
+Terminal=false
+StartupWMClass=claude-code
+Categories=Development;

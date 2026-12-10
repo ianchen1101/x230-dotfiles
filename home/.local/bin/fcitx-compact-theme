@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Build a slightly more compact copy of Dux Shell's fcitx5 theme.
+
+Dux Shell (matugen) regenerates ~/.local/share/fcitx5/themes/dms whenever the
+desktop colours change. This copies it to themes/dms-compact with smaller
+padding (font size unchanged), so the input-method popup takes less room on the
+X230's small screen. Run automatically by fcitx-compact-theme.path.
+"""
+import os
+import subprocess
+
+HOME = os.path.expanduser("~")
+SRC = os.path.join(HOME, ".local/share/fcitx5/themes/dms")
+DST = os.path.join(HOME, ".local/share/fcitx5/themes/dms-compact")
+
+# section -> {key: value}; everything else is copied unchanged
+OVERRIDES = {
+    "Metadata": {"Name": "DMS Compact", "Description": "Dux Shell theme with less padding (generated)"},
+    "InputPanel/ContentMargin": {"Left": "4", "Right": "4", "Top": "3", "Bottom": "3"},
+    "InputPanel/TextMargin": {"Left": "8", "Right": "8", "Top": "4", "Bottom": "4"},
+    "InputPanel/Background/Margin": {"Left": "13", "Right": "13", "Top": "13", "Bottom": "13"},
+    "InputPanel/Highlight/Margin": {"Left": "9", "Right": "9", "Top": "9", "Bottom": "9"},
+}
+
+
+def build(text):
+    out, section, done = [], None, set()
+
+    def flush_missing(sec):
+        for key, value in OVERRIDES.get(sec, {}).items():
+            if (sec, key) not in done:
+                out.append(f"{key}={value}")
+                done.add((sec, key))
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if section is not None:
+                flush_missing(section)
+            section = stripped[1:-1]
+            out.append(line)
+            continue
+        if "=" in stripped and not stripped.startswith("#") and section in OVERRIDES:
+            key = stripped.split("=", 1)[0].strip()
+            if key in OVERRIDES[section]:
+                out.append(f"{key}={OVERRIDES[section][key]}")
+                done.add((section, key))
+                continue
+        out.append(line)
+    if section is not None:
+        flush_missing(section)
+    for sec in OVERRIDES:
+        if not any(s == sec for s, _ in done):
+            out.append(f"\n[{sec}]")
+            flush_missing(sec)
+    return "\n".join(out) + "\n"
+
+
+def main():
+    src_conf = os.path.join(SRC, "theme.conf")
+    if not os.path.isfile(src_conf):
+        return
+    os.makedirs(DST, exist_ok=True)
+    with open(src_conf, encoding="utf-8") as f:
+        new = build(f.read())
+    dst_conf = os.path.join(DST, "theme.conf")
+    with open(dst_conf, "w", encoding="utf-8") as f:
+        f.write(new)
+    # images are linked, so their colours always follow the original theme
+    for name in os.listdir(SRC):
+        if name.endswith(".svg") or name.endswith(".png"):
+            link = os.path.join(DST, name)
+            if os.path.islink(link) or os.path.exists(link):
+                os.remove(link)
+            os.symlink(os.path.join("..", "dms", name), link)
+    subprocess.run(["fcitx5-remote", "-r"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()

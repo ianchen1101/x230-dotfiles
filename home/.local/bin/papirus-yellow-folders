@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+# Builds ~/.local/share/icons/Papirus-Dark-Yellow: Papirus-Dark with Windows-style yellow folders.
+# Only the folder icons are overridden (links to Papirus's own *-yellow* icons); everything else is
+# inherited from Papirus-Dark, so app icons (Dock etc.) stay the same. Safe to re-run after updates.
+import os, shutil, configparser
+SRC = "/usr/share/icons/Papirus-Dark"
+DST = os.path.expanduser("~/.local/share/icons/Papirus-Dark-Yellow")
+shutil.rmtree(DST, ignore_errors=True)
+os.makedirs(DST)
+made = 0
+for size in sorted(os.listdir(SRC)):
+    places = os.path.join(SRC, size, "places")
+    if os.path.islink(os.path.join(SRC, size)) and "@" in size:
+        continue                                  # 16x16@2x etc. are aliases
+    if not os.path.isdir(places):
+        continue
+    real = os.path.realpath(places)
+    out = os.path.join(DST, size, "places")
+    for name in os.listdir(real):
+        p = os.path.join(real, name)
+        if not os.path.islink(p):
+            continue
+        target = os.readlink(p)
+        if "-blue" not in target:
+            continue
+        yellow = os.path.join(real, target.replace("-blue", "-yellow"))
+        if os.path.exists(yellow):
+            os.makedirs(out, exist_ok=True)
+            os.symlink(yellow, os.path.join(out, name))
+            made += 1
+src_index = open(os.path.join(SRC, "index.theme"), encoding="utf-8").read().splitlines()
+lines = []
+for l in src_index:
+    if l.startswith("Name="):
+        l = "Name=Papirus-Dark-Yellow"
+    elif l.startswith("Comment="):
+        l = "Comment=Papirus-Dark with yellow (Windows-style) folders, made by Claude"
+    elif l.startswith("Inherits="):
+        l = "Inherits=Papirus-Dark,breeze-dark,hicolor"
+    lines.append(l)
+open(os.path.join(DST, "index.theme"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+print("yellow folder icons:", made)

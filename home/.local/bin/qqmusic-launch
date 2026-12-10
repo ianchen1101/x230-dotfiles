@@ -1,0 +1,9 @@
+#!/bin/sh
+# Claude: starts QQ Music so that it does not block Chrome's media controls.
+# QQ Music (old Electron) and Chrome both name their media player
+# "org.mpris.MediaPlayer2.chromium.instance<process id>", and inside a Flatpak sandbox the app's
+# process id is always 2, so whichever starts second could not publish its player (Chrome/YouTube
+# never showed in the top island while QQ Music was open). Here a small shell stays process 2
+# inside QQ Music's sandbox and QQ Music itself becomes process 3: its player is ...instance3.
+exec /usr/bin/flatpak run --branch=stable --arch=x86_64 --command=sh --file-forwarding com.qq.QQmusic \
+    -c 'qqmusic.sh "$@"; exit $?' qqmusic @@u "$@" @@

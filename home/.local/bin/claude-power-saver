@@ -1,0 +1,102 @@
+#!/bin/sh
+# Power profile extras (Claude). Follows the battery menu's power profile (the three buttons):
+#   Power Saver: claude_power_look in hyprland.lua = light mode (no blur, short shadows, quicker
+#                animations), and a dimmed screen (2026-12-09): the laptop backlight runs at DIM_PERCENT of
+#                what the brightness slider says. dms does the steady part (patch 14 of ~/.local/bin/dms-ui-patch:
+#                slider x 0.7 on the way out, reading / 0.7 on the way in); this script scales the backlight once
+#                when the profile really changes, so the slider keeps its value: x 0.7 into Power Saver, / 0.7
+#                out of it. Keep DIM_PERCENT and dms's 0.7 in step.
+#   Balanced:    full effects, quicker animations (2026-12-10)
+#   Performance: full effects, normal animations, and the GPU never clocks below GPU_MIN_MHZ (2026-12-10), so
+#                an animation does not start on a slow GPU (Hyprland's wiki advice for Intel iGPUs). The GPU still
+#                sleeps when nothing is drawn. Other profiles give the GPU back its own lowest clock.
+# The profile itself never changes by itself: power-profiles-daemon's battery-aware mode is off
+# (powerprofilesctl configure-battery-aware --disable), so plugging in or unplugging changes nothing.
+# Run by hyprland.lua on every config load: applies the current profile once, then (one copy per Hyprland
+# session) watches power-profiles-daemon and applies every change, and applies it again after a resume.
+
+DIM_PERCENT=70
+GPU_MIN_MHZ=800
+
+SIG=${HYPRLAND_INSTANCE_SIGNATURE:?not running under Hyprland}
+DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr/$SIG"
+BUS=org.freedesktop.UPower.PowerProfiles
+OBJ=/org/freedesktop/UPower/PowerProfiles
+BL=$(ls -d /sys/class/backlight/* 2>/dev/null | head -n 1)
+GPU=$(dirname "$(ls /sys/class/drm/card*/gt_min_freq_mhz 2>/dev/null | head -n 1)")
+# kept across reboots, like the backlight itself (systemd-backlight restores the dimmed value at boot)
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/claude-power-saver"
+DIMMED="$STATE/backlight-dimmed"
+
+current_profile() {
+	busctl --system get-property $BUS $OBJ $BUS ActiveProfile 2>/dev/null | cut -d'"' -f2
+}
+
+set_brightness() {
+	busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session \
+		SetBrightness ssu backlight "${BL##*/}" "$1" >/dev/null 2>&1
+}
+
+dim_backlight() {
+	[ -n "$BL" ] && [ ! -f "$DIMMED" ] || return 0
+	new=$((($(cat "$BL/brightness") * DIM_PERCENT + 50) / 100))
+	[ "$new" -ge 1 ] || new=1
+	mkdir -p "$STATE"
+	set_brightness "$new" && touch "$DIMMED"
+}
+
+undim_backlight() {
+	[ -n "$BL" ] && [ -f "$DIMMED" ] || return 0
+	max=$(cat "$BL/max_brightness")
+	new=$((($(cat "$BL/brightness") * 100 + DIM_PERCENT / 2) / DIM_PERCENT))
+	[ "$new" -le "$max" ] || new=$max
+	set_brightness "$new" && rm -f "$DIMMED"
+}
+
+# $1 = lowest GPU clock in MHz, or "default" for the GPU's own lowest (RPn); needs root (passwordless sudo)
+gpu_min() {
+	[ "$GPU" != . ] || return 0
+	mhz=$1
+	[ "$mhz" != default ] || mhz=$(cat "$GPU/gt_RPn_freq_mhz")
+	[ "$(cat "$GPU/gt_min_freq_mhz")" = "$mhz" ] || echo "$mhz" | sudo -n tee "$GPU/gt_min_freq_mhz" >/dev/null
+}
+
+apply_profile() {
+	profile=$(current_profile)
+	[ -n "$profile" ] || return 0
+	hyprctl eval "claude_power_look('$profile')" >/dev/null 2>&1
+	if [ "$profile" = power-saver ]; then dim_backlight; else undim_backlight; fi
+	if [ "$profile" = performance ]; then gpu_min $GPU_MIN_MHZ; else gpu_min default; fi
+}
+
+# one change at a time (a config reload may run this while the watcher below applies a change)
+locked() {
+	(
+		flock 8
+		"$@"
+	) 8>"${XDG_RUNTIME_DIR:-/tmp}/claude-power-saver.lock"
+}
+
+# at login Hyprland may still be starting: wait for its socket (up to 10 s)
+i=0
+while [ ! -S "$DIR/.socket.sock" ] && [ $i -lt 100 ]; do
+	sleep 0.1
+	i=$((i + 1))
+done
+locked apply_profile
+
+# a config reload runs this again: the watcher of this session is already there, so stop after applying
+exec 9>"$DIR/claude-power-saver.watch.lock"
+flock -n 9 || exit 0
+
+{
+	stdbuf -oL gdbus monitor --system --dest $BUS --object-path $OBJ &
+	stdbuf -oL gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1
+} 2>/dev/null | while read -r line; do
+	case $line in
+	*ActiveProfile* | *"PrepareForSleep (false"*) # a new profile, or just woke up from sleep
+		[ -S "$DIR/.socket.sock" ] || exit 0 # this Hyprland session has ended
+		locked apply_profile
+		;;
+	esac
+done
