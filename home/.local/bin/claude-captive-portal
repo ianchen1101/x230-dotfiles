@@ -1,0 +1,254 @@
+#!/bin/bash
+# Wi-Fi login page helper (Claude, 2026-12-16).
+# School / café / hotel Wi-Fi (e.g. NTUT) lets you connect but blocks the internet until you log in on a web
+# page (student ID + password). Phones open that page by themselves; Hyprland + Dux Shell did not, so the
+# Wi-Fi looked connected but nothing loaded. NetworkManager already notices such networks (its connectivity
+# check comes back as the school's page instead of "NetworkManager is online": state "portal"); this script
+# watches for that and then
+#   1. finds the login page by following the network's redirects from the check address, opens it in a
+#      small Chrome window (Chrome --app; hyprland.lua floats and centres every window whose class matches
+#      ^chrome-.*__.*-Default$) and shows a notification;
+#   2. checks every POLL_SECONDS whether you have logged in; when the internet works it says so and closes
+#      the login window (after logging in, NTUT only shows its home page there).
+# Only one login window at a time: opening a new one closes the one this script opened before.
+# The page opens once per connection: closed without logging in, it comes back when you reconnect, from the
+# notification's button, or from the app launcher ("Wi-Fi 登入頁"), which runs: claude-captive-portal open
+# Started by ~/.config/systemd/user/claude-captive-portal.service; it logs to its journal.
+#
+# Why the real login page and not the check address (2026-12-16, NTUT): NTUT's network (Aruba) answers
+# http://ping.archlinux.org/nm-check.txt with  -> …nm-check.txt&arubalp=… -> https://captiveportal-login.ntut.edu.tw/…
+# Chrome opens a plain http address over https first, which the network breaks, so a window on the check
+# address stayed on an error page, and Chrome then opened a second login window of its own. Opening the
+# https login page directly loads normally and gives Chrome no reason to open its own.
+
+POLL_SECONDS=5
+POLL_TIMES=120 # give up checking after 10 minutes
+NEED_ICON=network-wireless-100-limited
+OK_ICON=network-wireless-100
+NM=org.freedesktop.NetworkManager
+NM_PATH=/org/freedesktop/NetworkManager
+RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+WINDOWS=$RUNTIME/claude-captive-portal.windows # login windows this script opened (Hyprland addresses)
+SELF=$0
+
+export LC_ALL=C.UTF-8 # untranslated nmcli messages; UTF-8 kept for the notification text
+
+CHECK_URI=$(busctl get-property $NM $NM_PATH $NM ConnectivityCheckUri 2>/dev/null | sed -n 's/^s "\(.*\)"$/\1/p')
+CHECK_URI=${CHECK_URI:-http://ping.archlinux.org/nm-check.txt}
+
+log() { echo "$*" >&2; }
+
+# A page that sends you on without a redirect: <meta http-equiv="refresh" content="0;url=…"> or location = "…"
+page_redirect() { # page file, its address
+	python3 -I -c '
+import re, sys, urllib.parse
+try:
+    html = open(sys.argv[1], encoding="utf-8", errors="replace").read(300000)
+except OSError:
+    sys.exit()
+for p in (r"http-equiv=[\"\x27]?refresh[^>]*?content=[\"\x27]?\s*\d+\s*;\s*url=([^\"\x27>\s]+)",
+          r"content=[\"\x27]?\s*\d+\s*;\s*url=([^\"\x27>\s]+)[^>]*?http-equiv=[\"\x27]?refresh",
+          r"location(?:\.href)?\s*=\s*[\"\x27]([^\"\x27]+)[\"\x27]",
+          r"location\.(?:replace|assign)\(\s*[\"\x27]([^\"\x27]+)[\"\x27]"):
+    m = re.search(p, html, re.I)
+    if m:
+        print(urllib.parse.urljoin(sys.argv[2], m.group(1).replace("&amp;", "&")))
+        break
+' "$1" "$2" 2>/dev/null
+}
+
+# Prints the login page's address (status 0). Status 2: the internet already works. Status 1: no login page
+# found. Right after connecting the network may not answer yet, so it tries TRIES times, 2 s apart.
+find_login_page() { # tries
+	local tries=${1:-8} body out n url
+	body=$RUNTIME/claude-captive-portal.page.$$
+	while :; do
+		out=$(curl -s -L --max-redirs 10 -m 5 -o "$body" -w '%{num_redirects} %{url_effective}' "$CHECK_URI" 2>/dev/null)
+		n=${out%% *}
+		url=${out#* }
+		if grep -qx "NetworkManager is online" "$body" 2>/dev/null; then
+			rm -f "$body"
+			return 2
+		fi
+		[[ $n =~ ^[1-9] ]] && [ "$url" != "$CHECK_URI" ] || url=$(page_redirect "$body" "$url")
+		rm -f "$body"
+		# it comes from the network: only an ordinary web address, nothing else
+		if [[ $url =~ ^https?://[^[:space:][:cntrl:]]+$ ]] && [ "$url" != "$CHECK_URI" ]; then
+			printf '%s\n' "$url"
+			return 0
+		fi
+		tries=$((tries - 1))
+		[ $tries -gt 0 ] || return 1
+		sleep 2
+	done
+}
+
+login_windows() { # addresses of the open login-page windows (the ones the hyprland.lua rule floats)
+	hyprctl clients -j 2>/dev/null | python3 -I -c '
+import json, re, sys
+for c in json.load(sys.stdin):
+    if re.match(r"chrome-.*__.*-Default$", c.get("class", "")):
+        print(c["address"])
+' 2>/dev/null
+}
+
+# Closes the login windows this script opened. Only addresses that are still login windows: Hyprland
+# reuses the address of a closed window for new ones. Waits (at most 2 s) until they are gone, so that a
+# window opened next is not mistaken for one of them.
+close_login_windows() {
+	local a open closing= still i
+	[ -f "$WINDOWS" ] || return
+	open=" $(login_windows | tr '\n' ' ') "
+	while read -r a; do
+		case $open in
+		*" $a "*)
+			hyprctl dispatch "hl.dsp.window.close({ window = \"address:$a\" })" >/dev/null 2>&1
+			closing="$closing $a"
+			;;
+		esac
+	done <"$WINDOWS"
+	rm -f "$WINDOWS"
+	for i in $(seq 10); do
+		[ -n "$closing" ] || return
+		sleep 0.2
+		open=" $(login_windows | tr '\n' ' ') "
+		still=
+		for a in $closing; do
+			case $open in *" $a "*) still="$still $a" ;; esac
+		done
+		closing=$still
+	done
+}
+
+# Started by systemd for the user (not as a child of this script), so the window outlives a restart of
+# this service. If Chrome is already open this only asks it for one more window.
+open_window() {
+	local before a i
+	close_login_windows
+	before=" $(login_windows | tr '\n' ' ') "
+	systemd-run --user --collect --quiet -- flatpak run com.google.Chrome --app="$1"
+	for i in $(seq 20); do # remember the new window, to close it after logging in
+		sleep 0.5
+		for a in $(login_windows); do
+			case $before in
+			*" $a "*) ;;
+			*)
+				echo "$a" >>"$WINDOWS"
+				return
+				;;
+			esac
+		done
+	done
+}
+
+notify() { # icon, title, text, then notify-send options
+	local icon=$1 title=$2 text=$3
+	shift 3
+	notify-send -a "網路" -i "$icon" "$@" "$title" "$text"
+}
+
+ask() { # icon, title, text, button: the button runs "claude-captive-portal open"
+	(
+		[ "$(notify "$1" "$2" "$3" -A again="$4")" = again ] && "$SELF" open
+	) &
+}
+
+# "<uuid> <name>" of the connection the internet goes through, nothing when there is none
+primary_connection() {
+	local ac uuid
+	ac=$(busctl get-property $NM $NM_PATH $NM PrimaryConnection 2>/dev/null | sed -n 's/^o "\(.*\)"$/\1/p')
+	[ -n "$ac" ] && [ "$ac" != / ] || return
+	uuid=$(busctl get-property $NM "$ac" $NM.Connection.Active Uuid 2>/dev/null | sed -n 's/^s "\(.*\)"$/\1/p')
+	[ -n "$uuid" ] || return
+	printf '%s %s\n' "$uuid" "$(nmcli -g connection.id connection show "$uuid" 2>/dev/null | sed 's/\\\(.\)/\1/g')"
+}
+
+wait_for_login() {
+	local i=0
+	while [ $i -lt $POLL_TIMES ]; do
+		sleep $POLL_SECONDS
+		# also updates NetworkManager's own state, which nmcli monitor then reports as 'full'
+		[ "$(nmcli networking connectivity check 2>/dev/null)" = full ] && return
+		i=$((i + 1))
+	done
+}
+
+# --- main ---
+
+if [ "$1" = open ]; then
+	url=$(find_login_page 3)
+	case $? in
+	0) open_window "$url" ;;
+	2)
+		close_login_windows
+		notify $OK_ICON "已經可以上網了" "目前的網路不用登入。"
+		;;
+	*) notify $NEED_ICON "找不到登入頁" "目前的網路沒有轉到登入頁。如果還是不能上網，在 Chrome 隨便開一個網站試試看。" ;;
+	esac
+	exit
+fi
+
+opened_uuid= # the connection whose login page was opened
+opened_name=
+poller=
+
+stop_poller() {
+	[ -n "$poller" ] && kill "$poller" 2>/dev/null
+	poller=
+}
+
+on_portal() {
+	local conn uuid url
+	conn=$(primary_connection)
+	uuid=${conn%% *}
+	[ -n "$uuid" ] && [ "$uuid" = "$opened_uuid" ] && return
+	opened_uuid=$uuid
+	opened_name=${conn#* }
+	[ -n "$opened_name" ] || opened_name="這個網路"
+	url=$(find_login_page)
+	case $? in
+	0)
+		log "$opened_name: login page ${url%%\?*}"
+		open_window "$url"
+		ask $NEED_ICON "要先登入才能上網" "$opened_name 需要在網頁登入（例如學號和密碼），登入頁面已經打開。" "重新打開登入頁"
+		;;
+	2) # logged in some other way in the meantime
+		opened_uuid=
+		return
+		;;
+	*)
+		log "$opened_name: asks to log in, but no login page found"
+		ask $NEED_ICON "找不到登入頁" "$opened_name 好像要先登入才能上網，可是找不到登入頁。可以按「再找一次」，或在 Chrome 隨便開一個網站。" "再找一次"
+		;;
+	esac
+	stop_poller
+	wait_for_login &
+	poller=$!
+}
+
+on_full() {
+	stop_poller
+	(
+		sleep 2
+		close_login_windows
+	) &
+	[ -n "$opened_uuid" ] || return
+	log "$opened_name: logged in"
+	notify $OK_ICON "可以上網了" "$opened_name 登入成功。"
+	opened_uuid=
+}
+
+on_offline() {
+	stop_poller
+	opened_uuid=
+}
+
+[ "$(nmcli -t -f CONNECTIVITY general 2>/dev/null)" = portal ] && on_portal
+
+while IFS= read -r line; do
+	case $line in
+	"Connectivity is now 'portal'") on_portal ;;
+	"Connectivity is now 'full'") on_full ;;
+	"Connectivity is now 'none'") on_offline ;;
+	esac
+done < <(nmcli monitor)

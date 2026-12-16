@@ -39,6 +39,7 @@ pipewire-pulse
 playerctl
 power-profiles-daemon
 qt6-multimedia
+qtcreator
 sudo
 thunar
 thunar-volman

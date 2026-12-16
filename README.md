@@ -25,6 +25,7 @@ ThinkPad X230（Arch Linux）的桌面設定：Hyprland 0.57（Lua 設定）+ Du
   - `claude-power-saver`：三段電源模式（效能、平衡、節能）
   - `claude-focus-mode`：F11 專注模式
   - `mpris-control-bridge`：讓 QQ 音樂可以用媒體按鍵控制
+  - `claude-captive-portal`：連上要網頁登入的 WiFi（學校 NTUT 等）時，自動打開登入頁，登入後自動關掉；應用程式選單的「Wi-Fi 登入頁」可手動打開（2026-12-16，尚未在真的 NTUT 網路完整驗證）
 - `system/usr/local/bin/claude-gpu-usage` + `system/etc/systemd/system/claude-gpu-usage.service`：桌面小工具的 GPU 使用率
 
 ## 改了設定之後，更新備份
