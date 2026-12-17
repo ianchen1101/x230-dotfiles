@@ -1,0 +1,16 @@
+{
+    "id": "backgroundApps",
+    "name": "背景應用程式（Windows 的 ^）",
+    "description": "Like the Windows \"show hidden icons\" arrow: lists the apps still running after their windows were closed (QQ Music…). Click an app to open it again, 結束 to quit it, right click for a menu.",
+    "version": "1.0.0",
+    "author": "local",
+    "icon": "expand_more",
+    "type": "widget",
+    "capabilities": [
+        "dankbar-widget"
+    ],
+    "component": "./BackgroundApps.qml",
+    "permissions": [
+        "process"
+    ]
+}

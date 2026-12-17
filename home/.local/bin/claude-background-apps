@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""claude-background-apps, made by Claude (2026-12-17).
+
+Feeds the "背景應用程式" bar island (~/.config/dms/plugins/BackgroundApps), the Windows "^" for
+Linux: which apps are still running after every one of their windows was closed, like the apps
+that sit in the Windows notification area after you close their window (QQ Music does exactly
+this, but its Linux version has no tray icon, so nothing showed that it was still playing).
+
+The plugin runs this program and reads its standard output: one JSON line at start and another
+each time the answer changes, e.g.
+  {"apps": [{"id": "com.qq.QQmusic", "name": "QQ音乐", "units": ["app-flatpak-com.qq.QQmusic-1.scope"],
+             "memoryMB": 490}]}
+
+How an app is judged (Windows Task Manager's "Apps" / "Background processes", counted per app):
+- An app is whatever was started as an app: systemd keeps each launch in its own unit named
+  app-<launcher>-<app id>-<random>.scope (Dux Shell's launcher and Dock, `flatpak run`) or
+  app[-<launcher>]-<app id>@<x>.service (autostart). Every process the app starts stays in it.
+- The app has a window if a process in any of its units owns a Hyprland window. Minimized
+  windows (on special:minimized) count, as they still sit on the Windows taskbar.
+- Running with no window -> background. A unit younger than GRACE seconds does not count yet,
+  so an app that is still opening its first window is not listed.
+Tray icons (StatusNotifierItem) are not looked at here: the plugin lists those itself.
+
+Updates: right away (after DEBOUNCE) on Hyprland window events, and every POLL seconds anyway.
+Uses only the Python standard library. Exits when the shell goes away (stdout closed / reparented).
+"""
+import json
+import os
+import re
+import select
+import socket
+import sys
+import time
+
+POLL = 2.0
+DEBOUNCE = 0.25
+GRACE = 6.0
+
+APP_SLICE = "/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice" % (os.getuid(), os.getuid())
+HYPR_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid()), "hypr",
+                        os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+NAME_KEYS = ("Name[zh_TW]", "Name[zh_HK]", "Name[zh_CN]", "Name[zh]", "Name")
+
+_unescape = re.compile(r"\\x([0-9a-fA-F]{2})")
+_start_cache = {}   # unit -> boot-relative start time (s) of its oldest process
+_name_cache = {}    # app id -> display name
+
+
+def unescape(s):
+    return _unescape.sub(lambda m: chr(int(m.group(1), 16)), s)
+
+
+def app_id_of_unit(unit):
+    """systemd's naming for apps: app[-<launcher>]-<id>-<random>.scope / app[-<launcher>]-<id>[@x].service.
+    Dashes inside the parts are escaped as \\x2d, so a plain split works."""
+    if not unit.startswith("app-"):
+        return None
+    if unit.endswith(".scope"):
+        parts = unit[4:-6].split("-")
+        if len(parts) == 3:
+            return unescape(parts[1])
+        if len(parts) == 2:
+            return unescape(parts[0])
+    elif unit.endswith(".service"):
+        parts = unit[4:-8].split("@")[0].split("-")
+        if len(parts) in (1, 2):
+            return unescape(parts[-1])
+    return None
+
+
+def unit_of_pid(pid):
+    """The app unit (directly under app.slice) a process lives in, or None."""
+    try:
+        with open("/proc/%d/cgroup" % pid) as f:
+            path = f.read().strip().split("::", 1)[-1]
+    except (OSError, ValueError):
+        return None
+    parts = path.split("/")
+    if "app.slice" in parts:
+        i = parts.index("app.slice")
+        if i + 1 < len(parts):
+            return parts[i + 1]
+    return None
+
+
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def unit_start(unit):
+    """When the unit's oldest process started (seconds since boot); cached per unit."""
+    if unit in _start_cache:
+        return _start_cache[unit]
+    oldest = None
+    for line in read_text(os.path.join(APP_SLICE, unit, "cgroup.procs")).split():
+        stat = read_text("/proc/%s/stat" % line)
+        if not stat:
+            continue
+        try:
+            start = int(stat.rsplit(")", 1)[1].split()[19]) / CLK_TCK
+        except (IndexError, ValueError):
+            continue
+        oldest = start if oldest is None else min(oldest, start)
+    if oldest is not None:
+        _start_cache[unit] = oldest
+    return oldest
+
+
+def uptime():
+    try:
+        return float(read_text("/proc/uptime").split()[0])
+    except (IndexError, ValueError):
+        return 0.0
+
+
+def desktop_dirs():
+    home = os.path.expanduser("~")
+    dirs = [os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local/share")]
+    dirs += (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    dirs += [os.path.join(home, ".local/share/flatpak/exports/share"), "/var/lib/flatpak/exports/share"]
+    seen, out = set(), []
+    for d in dirs:
+        if d and d not in seen:
+            seen.add(d)
+            out.append(os.path.join(d, "applications"))
+    return out
+
+
+def app_name(app_id):
+    """The app's name from its .desktop file, Chinese first (zh_TW, zh_HK, zh_CN, zh)."""
+    if app_id in _name_cache:
+        return _name_cache[app_id]
+    name = ""
+    for d in desktop_dirs():
+        text = read_text(os.path.join(d, app_id + ".desktop"))
+        if not text:
+            continue
+        values, in_entry = {}, False
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                in_entry = line == "[Desktop Entry]"
+            elif in_entry and "=" in line:
+                k, v = line.split("=", 1)
+                values.setdefault(k.strip(), v.strip())
+        name = next((values[k] for k in NAME_KEYS if values.get(k)), "")
+        break
+    _name_cache[app_id] = name or app_id.rsplit(".", 1)[-1]
+    return _name_cache[app_id]
+
+
+def hypr_request(cmd):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2)
+    try:
+        s.connect(os.path.join(HYPR_DIR, ".socket.sock"))
+        s.sendall(cmd.encode())
+        data = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        return data
+    finally:
+        s.close()
+
+
+def window_pids():
+    try:
+        return {c.get("pid", -1) for c in json.loads(hypr_request("j/clients"))}
+    except (OSError, ValueError):
+        return None
+
+
+def compute():
+    pids = window_pids()
+    if pids is None:          # Hyprland did not answer: keep the last answer
+        return None
+    windowed = {app_id_of_unit(u) for u in (unit_of_pid(p) for p in pids if p > 0) if u}
+    try:
+        units = os.listdir(APP_SLICE)
+    except OSError:
+        units = []
+    now = uptime()
+    apps = {}
+    live = set()
+    for unit in units:
+        app_id = app_id_of_unit(unit)
+        if not app_id:
+            continue
+        live.add(unit)
+        if app_id in windowed:
+            continue
+        start = unit_start(unit)
+        if start is None:     # no process left: systemd is removing it
+            continue
+        entry = apps.setdefault(app_id, {"id": app_id, "units": [], "old": False, "memory": 0})
+        entry["units"].append(unit)
+        entry["old"] = entry["old"] or now - start >= GRACE
+        try:
+            entry["memory"] += int(read_text(os.path.join(APP_SLICE, unit, "memory.current")) or 0)
+        except ValueError:
+            pass
+    for unit in list(_start_cache):
+        if unit not in live:
+            del _start_cache[unit]
+    out = []
+    for app_id in sorted(apps):
+        entry = apps[app_id]
+        if not entry["old"]:
+            continue
+        out.append({"id": app_id, "name": app_name(app_id), "units": sorted(entry["units"]),
+                    "memoryMB": int(round(entry["memory"] / 1048576 / 10.0)) * 10})
+    return {"apps": out}
+
+
+def open_events():
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(os.path.join(HYPR_DIR, ".socket2.sock"))
+        s.setblocking(False)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+def main():
+    parent = os.getppid()
+    events = open_events()
+    last = None
+    next_poll = 0.0
+    due = 0.0               # a debounced refresh after a window event (0 = none)
+    while True:
+        now = time.monotonic()
+        if now >= next_poll or (due and now >= due):
+            state = compute()
+            if state is not None:
+                line = json.dumps(state, ensure_ascii=False, sort_keys=True)
+                if line != last:
+                    try:
+                        sys.stdout.write(line + "\n")
+                        sys.stdout.flush()
+                    except BrokenPipeError:
+                        return
+                    last = line
+            next_poll = now + POLL
+            due = 0.0
+            if os.getppid() != parent:
+                return
+            if events is None:
+                events = open_events()
+        timeout = max(0.0, min(next_poll, due or next_poll) - time.monotonic())
+        if events is None:
+            time.sleep(timeout)
+            continue
+        ready, _, _ = select.select([events], [], [], timeout)
+        if not ready:
+            continue
+        try:
+            data = events.recv(65536)
+        except BlockingIOError:
+            continue
+        except OSError:
+            data = b""
+        if not data:            # Hyprland restarted: reconnect at the next poll
+            events.close()
+            events = None
+            continue
+        if b"window" in data and not due:
+            due = time.monotonic() + DEBOUNCE
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

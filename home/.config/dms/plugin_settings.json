@@ -4,5 +4,8 @@
   },
   "controlIsland": {
     "enabled": true
+  },
+  "backgroundApps": {
+    "enabled": true
   }
 }

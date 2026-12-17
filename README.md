@@ -19,12 +19,13 @@ ThinkPad X230（Arch Linux）的桌面設定：Hyprland 0.57（Lua 設定）+ Du
 主要的設定：
 
 - `home/.config/hypr/hyprland.lua`：Hyprland 主設定，Claude 加的部分在 `USER_ADDITIONS` 區塊（最小化、標題列按鈕、三段電源模式的外觀等）
-- `home/.config/dms/`：Dux Shell 的設定、外掛（ControlIsland、ImeIndicator）
+- `home/.config/dms/`：Dux Shell 的設定、外掛（ControlIsland、ImeIndicator、BackgroundApps）
 - `home/.local/bin/`：Claude 寫的小工具，每個檔案開頭都有說明
   - `dms-ui-patch`：Dux Shell 介面的 16 項修改（Dock 點擊最小化、GPU 使用率小工具等）
   - `claude-power-saver`：三段電源模式（效能、平衡、節能）
   - `claude-focus-mode`：F11 專注模式
   - `mpris-control-bridge`：讓 QQ 音樂可以用媒體按鍵控制
+  - `claude-background-apps`：右上角「⌄」小島（BackgroundApps 外掛，像 Windows 的 ^）用的偵測程式：找出視窗都關了但還在執行的 App（例如 QQ 音樂），箭頭上的小圓點代表有這種 App；小窗可以重新打開或結束它（2026-12-17，取代原本的系統匣小島）
   - `claude-captive-portal`：連上要網頁登入的 WiFi（學校 NTUT 等）時，自動打開登入頁，登入後自動關掉；應用程式選單的「Wi-Fi 登入頁」可手動打開（2026-12-16，尚未在真的 NTUT 網路完整驗證）
 - `system/usr/local/bin/claude-gpu-usage` + `system/etc/systemd/system/claude-gpu-usage.service`：桌面小工具的 GPU 使用率
 

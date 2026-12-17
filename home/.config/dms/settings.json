@@ -24,7 +24,7 @@
         "weather"
       ],
       "rightWidgets": [
-        "systemTray",
+        "backgroundApps",
         "clipboard",
         "cpuUsage",
         "notificationButton",
