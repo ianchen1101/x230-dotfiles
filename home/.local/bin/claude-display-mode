@@ -1,0 +1,31 @@
+#!/bin/sh
+# Multiple displays (Claude, user request 2026-12-17). Usage: claude-display-mode extend|mirror|toggle|status
+#   extend: each screen is its own desktop (the usual)
+#   mirror: every other screen shows the same picture as the laptop screen (Windows "Duplicate"),
+#           also screens plugged in later
+# Settings > Displays runs this (dms-ui-patch 19, the "Multiple displays" card). The choice is kept in
+# ~/.local/state/claude-display-mode; hyprland.lua (apply_display_mode) reads it on every config load and
+# whenever a screen is plugged in, so a reload applies it and switching back to extend restores the
+# layout DMS saved.
+STATE="$HOME/.local/state/claude-display-mode"
+current=$(cat "$STATE" 2>/dev/null)
+[ "$current" = mirror ] || current=extend
+
+case "$1" in
+status | "")
+	echo "$current"
+	exit 0
+	;;
+toggle) [ "$current" = mirror ] && want=extend || want=mirror ;;
+extend | mirror) want=$1 ;;
+*)
+	echo "usage: claude-display-mode extend|mirror|toggle|status" >&2
+	exit 2
+	;;
+esac
+
+mkdir -p "$(dirname "$STATE")"
+echo "$want" >"$STATE"
+[ "$want" = "$current" ] && exit 0
+hyprctl reload >/dev/null
+echo "$want"

@@ -5,11 +5,11 @@
       "id": "auto_c1e31af8",
       "name": "",
       "outputs": {
-        "LVDS-1": {
+        "AU Optronics 0x106C": {
           "mode": "1366x768@60.103",
           "position": {
             "x": 0,
-            "y": 312
+            "y": 316
           },
           "scale": 1,
           "transform": "Normal",
@@ -17,10 +17,10 @@
           "disabled": false,
           "hyprland": {}
         },
-        "HDMI-A-1": {
+        "Seiko Epson Corporation EPSON PJ 0x01010101": {
           "mode": "1920x1080@60.000",
           "position": {
-            "x": 1366,
+            "x": 1360,
             "y": 0
           },
           "scale": 1,

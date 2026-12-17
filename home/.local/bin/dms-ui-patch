@@ -49,6 +49,11 @@
 18. (optional) The island's "Caps lock On/Off" icon pops in (grows from small, overshoots a little and
    settles) each time Caps Lock flips (user's wish, 2026-12-11: the popup must have a nice animation).
    Only the capslock face; power profile, idle inhibitor and charging faces are unchanged.
+19. (optional) Settings > Displays starts with a "Multiple displays" card (user's wish, 2026-12-17): Extend
+   (each screen its own desktop) or Mirror (other screens show the laptop screen, like Windows
+   "Duplicate"), two cards with a small drawing of the screens. A click runs ~/.local/bin/claude-display-mode;
+   hyprland.lua (apply_display_mode) does the mirroring. File: Modules/Settings/ClaudeDisplayModeCard.qml.
+   (dms's own "Mirror display" under Compositor stays, but it cannot show that a screen is mirrored.)
 
 Files under ~/.local/share/dms-ui-patch-files/ (such as Modules/DDash/Overview/ClaudeSpectrum.qml)
 are copied into the UI at the same path before patching.
@@ -594,6 +599,17 @@ PATCHES = [
      "                easing.type: Easing.OutBack\n"
      "                easing.overshoot: 3\n"
      "            }\n"),
+    # 19. Settings > Displays: Extend / Mirror picker at the top
+    ("Modules/Settings/DisplayConfigTab.qml", False,
+     "            visibleCondition: DisplayConfigState.hasOutputBackend\n"
+     "        }\n",
+     "            visibleCondition: DisplayConfigState.hasOutputBackend\n"
+     "        }\n"
+     "\n"
+     "        // Claude: Extend / Mirror picker (ClaudeDisplayModeCard.qml from dms-ui-patch-files)\n"
+     "        ClaudeDisplayModeCard {\n"
+     "            visible: DisplayConfigState.hasOutputBackend\n"
+     "        }\n"),
 ]
 
 def add_files(root):

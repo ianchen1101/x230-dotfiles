@@ -577,4 +577,89 @@ end)
 hl.timer(caps_sync, { timeout = 2000, type = "repeat" })
 caps_sync()
 
+-- Multiple displays (user request 2026-12-17): "extend" (the usual: each screen is its own desktop) or
+-- "mirror" (every other screen shows the same picture as the laptop screen, like Windows "Duplicate").
+-- Picked in Settings > Displays (dms-ui-patch 19), which runs ~/.local/bin/claude-display-mode; the
+-- choice is kept in ~/.local/state/claude-display-mode and also covers screens plugged in later.
+-- An external screen keeps the resolution Settings gave it; Hyprland scales the laptop picture to fit
+-- (black bars only where the shapes differ). The laptop screen is the LVDS / eDP one; when it is off,
+-- mirror mode has nothing to copy and the screens stay extended.
+-- Back to extend is a config reload, so the layout DMS saved (dms/outputs.lua) comes back exactly.
+local DISPLAY_MODE_FILE = os.getenv("HOME") .. "/.local/state/claude-display-mode"
+
+local function display_mode()
+	local f = io.open(DISPLAY_MODE_FILE, "r")
+	if not f then return "extend" end
+	local v = f:read("l") or ""
+	f:close()
+	return v:match("^%s*mirror") and "mirror" or "extend"
+end
+
+local function is_laptop_screen(m)
+	local n = m.name or ""
+	return n:match("^LVDS") or n:match("^eDP") or n:match("^DSI")
+end
+
+local function apply_display_mode()
+	if display_mode() ~= "mirror" then return end
+	-- { all = true } also lists screens that already mirror; without it a reload would drop their rule
+	local ok, monitors = pcall(hl.get_monitors, { all = true })
+	if not ok or not monitors then monitors = hl.get_monitors() or {} end
+	local laptop
+	for _, m in ipairs(monitors) do
+		if is_laptop_screen(m) and m.enabled ~= false and not m.is_mirror then laptop = m.name end
+	end
+	if not laptop then return end
+	for _, m in ipairs(monitors) do
+		if not is_laptop_screen(m) and m.enabled ~= false and (m.width or 0) > 0 then
+			hl.monitor({
+				output = m.name,
+				mode = string.format("%dx%d@%.3f", m.width, m.height, m.refresh_rate or 60),
+				position = "auto",
+				scale = m.scale or 1,
+				mirror = laptop,
+			})
+		end
+	end
+end
+-- Extend mode: a screen that sits mostly on top of the laptop screen (Settings saved the layout while
+-- mirroring, when both screens are at the same spot) goes to the laptop's right instead
+local function overlap_len(a0, a1, b0, b1)
+	return math.max(0, math.min(a1, b1) - math.max(a0, b0))
+end
+local function unstack_screens()
+	if display_mode() == "mirror" then return end
+	local monitors = hl.get_monitors() or {}
+	local laptop
+	for _, m in ipairs(monitors) do
+		if is_laptop_screen(m) then laptop = m end
+	end
+	if not laptop then return end
+	local lw, lh = laptop.width / (laptop.scale or 1), laptop.height / (laptop.scale or 1)
+	for _, m in ipairs(monitors) do
+		if not is_laptop_screen(m) then
+			local w, h = m.width / (m.scale or 1), m.height / (m.scale or 1)
+			local ox = overlap_len(m.x, m.x + w, laptop.x, laptop.x + lw)
+			local oy = overlap_len(m.y, m.y + h, laptop.y, laptop.y + lh)
+			if ox > math.min(w, lw) / 2 and oy > math.min(h, lh) / 2 then
+				hl.monitor({
+					output = m.name,
+					mode = string.format("%dx%d@%.3f", m.width, m.height, m.refresh_rate or 60),
+					position = string.format("%dx%d", math.floor(laptop.x + lw + 0.5), m.y),
+					scale = m.scale or 1,
+				})
+			end
+		end
+	end
+end
+
+hl.on("monitor.added", function()
+	hl.timer(function()
+		apply_display_mode()
+		unstack_screens()
+	end, { timeout = 300, type = "oneshot" })
+end)
+apply_display_mode()
+hl.timer(unstack_screens, { timeout = 500, type = "oneshot" })
+
 -- USER_ADDITIONS_END

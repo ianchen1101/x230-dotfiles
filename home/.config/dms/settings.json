@@ -458,8 +458,9 @@
   "currentThemeCategory": "dynamic",
   "powerActionHoldDuration": 1,
   "displaySnapToEdge": false,
-  "displayProfileAutoSelect": true,
+  "displayProfileAutoSelect": false,
   "matugenScheme": "scheme-neutral",
   "matugenSpec": "2025",
-  "matugenSourceMode": "dominant"
+  "matugenSourceMode": "dominant",
+  "displayNameMode": "model"
 }
