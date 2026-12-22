@@ -115,16 +115,6 @@ hl.config({
 hl.config({ cursor = { no_warps = true } })
 -- Apps may not maximize themselves (otherwise every new window fills the screen); the green dot / Super+F still maximize
 hl.window_rule({ name = "suppress-maximize-events", match = { class = ".*" }, suppress_event = "maximize" })
--- Wi-Fi login page (school / café Wi-Fi): ~/.local/bin/claude-captive-portal opens it as a Chrome --app window,
--- whose class is chrome-<address>-Default (installed web apps are chrome-<id>-Default, without "__").
--- Shown like a phone's login pop-up: floating, centred, a comfortable size.
-hl.window_rule({
-	name = "wifi-login-page",
-	match = { class = "^chrome-.*__.*-Default$" },
-	float = true,
-	size = "960 600",
-	center = true,
-})
 hl.gesture({ fingers = 3, direction = "horizontal", action = "unset" })
 hl.gesture({ fingers = 3, direction = "horizontal", action = "scroll_move" })
 hl.gesture({ fingers = 3, direction = "vertical", action = "workspace" })

@@ -26,7 +26,6 @@ ThinkPad X230（Arch Linux）的桌面設定：Hyprland 0.57（Lua 設定）+ Du
   - `claude-focus-mode`：F11 專注模式
   - `mpris-control-bridge`：讓 QQ 音樂可以用媒體按鍵控制
   - `claude-background-apps`：右上角「⌄」小島（BackgroundApps 外掛，像 Windows 的 ^）用的偵測程式：找出視窗都關了但還在執行的 App（例如 QQ 音樂），箭頭上的小圓點代表有這種 App；小窗可以重新打開或結束它（2026-12-17，取代原本的系統匣小島）
-  - `claude-captive-portal`：連上要網頁登入的 WiFi（學校 NTUT 等）時，自動打開登入頁，登入後自動關掉；應用程式選單的「Wi-Fi 登入頁」可手動打開（2026-12-16，尚未在真的 NTUT 網路完整驗證）
   - `claude-display-mode`：多螢幕模式，在「設定 → 螢幕」最上面的「Multiple displays」卡片切換：Extend（延伸，每個螢幕各自一個桌面）或 Mirror（同步，其他螢幕顯示和筆電一樣的畫面，之後插上的螢幕也會同步）。選擇存在 `~/.local/state/claude-display-mode`（沒有備份，預設延伸），同步由 `hyprland.lua` 的 `apply_display_mode` 完成（2026-12-17）
 - `system/usr/local/bin/claude-gpu-usage` + `system/etc/systemd/system/claude-gpu-usage.service`：桌面小工具的 GPU 使用率
 
@@ -98,4 +97,5 @@ git switch main         # 回到最新版
 
 - **不要把這個倉庫改成公開。** `system/etc/sudoers.d/` 讓這個帳號用 sudo 不用輸入密碼，還原時也會放回去。
 - 不要把密碼、金鑰加進 `files.txt`。
+- 要網頁登入的 WiFi（學校 NTUT 等）：`claude-wifi-login`（背景服務）發現網路被擋時，自動在 Chrome 開登入頁或流量提醒頁的分頁，沒有獨立視窗和通知（2026-12-22，取代 `claude-captive-portal` 小視窗；當天已在真的 NTUT 驗證登入頁）。Chrome 內建的偵測要先開網站才會動，所以不能只靠它。
 - 在 Chrome 硬體解碼的部分，Chrome 的 Flatpak 環境換版本時（例如 25.08 換 26.08）要重新測試 YouTube 影片是否還用 GPU 解碼。

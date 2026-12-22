@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Wi-Fi 登入頁
-Comment=打開學校、咖啡店等 Wi-Fi 的網頁登入頁面
-Keywords=wifi;login;portal;captive;登入;網路;學校;
-Icon=network-wireless-100-limited
-Exec=/home/ianchen1101/.local/bin/claude-captive-portal open
-Terminal=false
-Categories=Network;

@@ -1,0 +1,102 @@
+#!/bin/bash
+# Opens the Wi-Fi login page as a normal Chrome tab when a network blocks the internet until you act on a web
+# page (Claude, 2026-12-22). Used at school (NTUT): its login page, and its data-usage notice, which appears
+# in the middle of a session. Chrome's own detection only runs when a site is opened in it, so it is not
+# enough. No separate window and no notification (user request 2026-12-22).
+#
+# NetworkManager tests the connection by fetching CHECK_URI. While that test fails ("portal" or "limited"),
+# this follows the network's redirects from the same address and opens the page they lead to, once per
+# connection. It retries every POLL_SECONDS for POLL_TIMES, which also makes NetworkManager notice quickly
+# that you have logged in. When the internet works again it is ready for the next time.
+# Started by ~/.config/systemd/user/claude-wifi-login.service.  Log: journalctl --user -u claude-wifi-login
+
+POLL_SECONDS=${POLL_SECONDS:-5}
+POLL_TIMES=120 # 10 minutes
+NM=org.freedesktop.NetworkManager
+NM_PATH=/org/freedesktop/NetworkManager
+export LC_ALL=C.UTF-8 # untranslated nmcli messages
+
+nm_get() { busctl get-property $NM $NM_PATH $NM "$1" 2>/dev/null | sed -n 's/^[so] "\(.*\)"$/\1/p'; }
+
+CHECK_URI=${CHECK_URI:-$(nm_get ConnectivityCheckUri)}
+CHECK_URI=${CHECK_URI:-http://ping.archlinux.org/nm-check.txt}
+
+# Reads a page on stdin; prints where its <meta http-equiv="refresh"> sends you, if it has one.
+meta_refresh() { # the page's address
+	python3 -I -c '
+import re, sys, urllib.parse
+html = sys.stdin.buffer.read(300000).decode("utf-8", "replace")
+for tag in re.findall(r"<meta[^>]*>", html, re.I):
+    m = re.search(r"\d+\s*;\s*url=[\"\x27]?([^\"\x27>\s]+)", tag, re.I)
+    if m and re.search(r"http-equiv=[\"\x27]?refresh", tag, re.I):
+        print(urllib.parse.urljoin(sys.argv[1], m.group(1).replace("&amp;", "&")))
+        break
+' "$1" 2>/dev/null
+}
+
+# Prints the login page address (status 0). Status 1: none found. Status 2: the internet works.
+# Redirects are followed one at a time: if a step does not load here, Chrome still gets its address.
+find_login_page() {
+	local url=$CHECK_URI out next i
+	for i in 1 2 3 4 5 6 7 8; do
+		out=$(curl -s -m 5 --max-filesize 1000000 -w '\n%{redirect_url}|' "$url" 2>/dev/null | tr -d '\0')
+		next=${out##*$'\n'}
+		next=${next%|} # the | keeps $( ) from dropping the last line when there is no redirect
+		out=${out%$'\n'*}
+		[ "$url" = "$CHECK_URI" ] && [[ $out == "NetworkManager is online"* ]] && return 2
+		[ -n "$next" ] || next=$(meta_refresh "$url" <<<"$out")
+		# the address comes from the network: only an ordinary web address is accepted
+		[[ $next =~ ^https?://[^[:space:][:cntrl:]]+$ ]] && [ "$next" != "$url" ] || break
+		url=$next
+	done
+	[ "$url" != "$CHECK_URI" ] || return 1
+	printf '%s\n' "$url"
+}
+
+# Started by systemd so that Chrome is not closed when this service restarts. If Chrome is already running
+# this adds a tab to it. Then Chrome is brought to the front, so the page is not missed.
+open_tab() {
+	systemd-run --user --collect --quiet -- flatpak run com.google.Chrome "$1"
+	sleep 2
+	hyprctl dispatch 'hl.dsp.focus({ window = "class:^google-chrome$" })' >/dev/null 2>&1
+}
+
+opened= # the connection whose page was opened
+polls=0 # checks left
+
+check() {
+	local conn url
+	case $(nmcli -t -f CONNECTIVITY general 2>/dev/null) in
+	portal | limited) ;;
+	*)
+		[ -n "$opened" ] && echo "internet works again, or disconnected"
+		opened= polls=0
+		return
+		;;
+	esac
+	conn=$(nm_get PrimaryConnection) # a new one each time you connect
+	[ "$conn" != "$opened" ] || return
+	url=$(find_login_page) || return
+	echo "opening ${url%%\?*}"
+	opened=${conn:-unknown}
+	open_tab "$url"
+}
+
+exec 3< <(exec nmcli monitor)
+polls=$POLL_TIMES
+check
+while :; do
+	if [ $polls -gt 0 ]; then
+		if IFS= read -r -t "$POLL_SECONDS" -u 3 _; then
+			polls=$POLL_TIMES
+		else
+			[ $? -gt 128 ] || exit 1 # nmcli ended: systemd starts this again
+			polls=$((polls - 1))
+			nmcli networking connectivity check >/dev/null 2>&1
+		fi
+	else
+		IFS= read -r -u 3 _ || exit 1
+		polls=$POLL_TIMES
+	fi
+	check
+done
