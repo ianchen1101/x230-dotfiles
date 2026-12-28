@@ -1,7 +1,7 @@
 # ThinkPad X230 桌面設定備份
 
 ThinkPad X230（Arch Linux）的桌面設定：Hyprland 0.57（Lua 設定）+ Dux Shell（dms）+ Claude 做的各種修改。
-**這個倉庫必須保持私人（Private）。** 裡面有免密碼 sudo 的設定和這台電腦的使用者名稱。
+**這個倉庫是公開的。** 任何人都看得到，不要放進密碼、金鑰或私人資料。
 
 ## 裡面有什麼
 
@@ -96,7 +96,7 @@ git switch main         # 回到最新版
 
 ## 注意
 
-- **不要把這個倉庫改成公開。** `system/etc/sudoers.d/` 讓這個帳號用 sudo 不用輸入密碼，還原時也會放回去。
+- `system/etc/sudoers.d/` 讓這個帳號用 sudo 不用輸入密碼，`authorized_keys` 允許作者的電腦用 SSH 登入，還原時都會放回去。**別人要參考這份設定時，不要直接執行 `./restore.sh --apply`。**
 - 不要把密碼、金鑰加進 `files.txt`。
 - 要網頁登入的 WiFi（學校 NTUT 等）：`claude-wifi-login`（背景服務）發現網路被擋時，自動在 Chrome 開登入頁或流量提醒頁的分頁，沒有獨立視窗和通知（2026-12-22，取代 `claude-captive-portal` 小視窗；當天已在真的 NTUT 驗證登入頁）。Chrome 內建的偵測要先開網站才會動，所以不能只靠它。
 - 在 Chrome 硬體解碼的部分，Chrome 的 Flatpak 環境換版本時（例如 25.08 換 26.08）要重新測試 YouTube 影片是否還用 GPU 解碼。
