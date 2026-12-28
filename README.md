@@ -21,12 +21,13 @@ ThinkPad X230（Arch Linux）的桌面設定：Hyprland 0.57（Lua 設定）+ Du
 - `home/.config/hypr/hyprland.lua`：Hyprland 主設定，Claude 加的部分在 `USER_ADDITIONS` 區塊（最小化、標題列按鈕、三段電源模式的外觀等）
 - `home/.config/dms/`：Dux Shell 的設定、外掛（ControlIsland、ImeIndicator、BackgroundApps）
 - `home/.local/bin/`：Claude 寫的小工具，每個檔案開頭都有說明
-  - `dms-ui-patch`：Dux Shell 介面的 19 項修改（Dock 點擊最小化、GPU 使用率小工具、設定裡的藍牙頁和多螢幕模式等）
+  - `dms-ui-patch`：Dux Shell 介面的 20 項修改（Dock 點擊最小化、GPU 使用率小工具、設定裡的藍牙頁和多螢幕模式等）
   - `claude-power-saver`：三段電源模式（效能、平衡、節能）
   - `claude-focus-mode`：F11 專注模式
   - `mpris-control-bridge`：讓 QQ 音樂可以用媒體按鍵控制
   - `claude-background-apps`：右上角「⌄」小島（BackgroundApps 外掛，像 Windows 的 ^）用的偵測程式：找出視窗都關了但還在執行的 App（例如 QQ 音樂），箭頭上的小圓點代表有這種 App；小窗可以重新打開或結束它（2026-12-17，取代原本的系統匣小島）
   - `claude-display-mode`：多螢幕模式，在「設定 → 螢幕」最上面的「Multiple displays」卡片切換：Extend（延伸，每個螢幕各自一個桌面）或 Mirror（同步，其他螢幕顯示和筆電一樣的畫面，之後插上的螢幕也會同步）。選擇存在 `~/.local/state/claude-display-mode`（沒有備份，預設延伸），同步由 `hyprland.lua` 的 `apply_display_mode` 完成（2026-12-17）
+- 新的外接螢幕預設沒有桌面小工具，接過的螢幕保留原本的（`dms-ui-patch` 第 20 項，2026-12-28）。每個螢幕的開關在「設定 → Desktop widgets → Widgets on each display」，存在 `~/.local/state/claude-widget-displays.json`（沒有備份，因為小工具位置也沒有備份）
 - `system/usr/local/bin/claude-gpu-usage` + `system/etc/systemd/system/claude-gpu-usage.service`：桌面小工具的 GPU 使用率
 
 ## 改了設定之後，更新備份

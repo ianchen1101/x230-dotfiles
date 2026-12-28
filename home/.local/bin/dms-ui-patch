@@ -54,6 +54,10 @@
    "Duplicate"), two cards with a small drawing of the screens. A click runs ~/.local/bin/claude-display-mode;
    hyprland.lua (apply_display_mode) does the mirroring. File: Modules/Settings/ClaudeDisplayModeCard.qml.
    (dms's own "Mirror display" under Compositor stays, but it cannot show that a screen is mirrored.)
+20. (optional) An external display that was never used before starts without desktop widgets (user's wish,
+   2026-12-28; stock dms piled them up in the middle). Known displays keep theirs. Switches: Settings >
+   Desktop widgets > "Widgets on each display"; saved in ~/.local/state/claude-widget-displays.json.
+   Files: Services/ClaudeWidgetDisplays.qml, Modules/Settings/ClaudeWidgetDisplaysCard.qml.
 
 Files under ~/.local/share/dms-ui-patch-files/ (such as Modules/DDash/Overview/ClaudeSpectrum.qml)
 are copied into the UI at the same path before patching.
@@ -610,6 +614,34 @@ PATCHES = [
      "        ClaudeDisplayModeCard {\n"
      "            visible: DisplayConfigState.hasOutputBackend\n"
      "        }\n"),
+    # 20. new external displays start without desktop widgets (ClaudeWidgetDisplays.qml decides)
+    ("Modules/DesktopWidgetLayer.qml", False,
+     ["inst.enabled && DesktopWidgetRegistry.showsOnScreen(",
+      "return DesktopWidgetRegistry.showsOnScreen(prefs, screenDelegate.screen);"],
+     ["inst.enabled && ClaudeWidgetDisplays.showsOnScreen(",
+      "return ClaudeWidgetDisplays.showsOnScreen(prefs, screenDelegate.screen); // Claude: new displays start empty"]),
+    ("Modules/Plugins/WidgetEditLayer.qml", False,
+     "liveInstanceData.enabled !== false && DesktopWidgetRegistry.showsOnScreen(",
+     "liveInstanceData.enabled !== false && (root.lockScreen ? DesktopWidgetRegistry : ClaudeWidgetDisplays).showsOnScreen("),
+    ("Modules/Plugins/WidgetEditorOverlay.qml", False,
+     "def?.name ?? widgetType, DesktopWidgetRegistry.getDefaultConfig(widgetType), editLayer.listKey);",
+     "def?.name ?? widgetType, lockScreen ? DesktopWidgetRegistry.getDefaultConfig(widgetType) : ClaudeWidgetDisplays.configForNew(DesktopWidgetRegistry.getDefaultConfig(widgetType), editLayer.screen), editLayer.listKey);"),
+    ("Modules/Settings/DesktopWidgetsTab.qml", False,
+     """        SettingsCard {
+            settingKey: "desktopWidgetGroups"
+""",
+     """        // Claude: one switch per connected display (from dms-ui-patch-files)
+        ClaudeWidgetDisplaysCard {}
+
+        SettingsCard {
+            settingKey: "desktopWidgetGroups"
+"""),
+    ("translations/settings_search_index.json", False,
+     """  {
+    "section": "desktopContextMenu",""",
+     """  {"section": "claudeWidgetDisplays", "label": "Widgets on each display", "tabIndex": 27, "category": "Desktop widgets", "keywords": ["desktop", "widgets", "display", "monitor", "screen", "external", "projector", "new"], "icon": "monitor"},
+  {
+    "section": "desktopContextMenu","""),
 ]
 
 def add_files(root):
